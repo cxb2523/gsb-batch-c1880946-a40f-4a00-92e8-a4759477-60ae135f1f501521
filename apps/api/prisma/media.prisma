@@ -1,0 +1,415 @@
+enum AssetType {
+  VIDEO
+  AUDIO
+  IMAGE
+  SUBTITLE
+  LUT
+  DOCUMENT
+}
+
+enum AssetStatus {
+  UPLOADING
+  UPLOADED
+  SCANNING
+  PROCESSING
+  READY
+  FAILED
+  QUARANTINED
+}
+
+enum AssetSource {
+  UPLOAD
+  GENERATED
+  AI_GENERATED
+}
+
+enum RightsType {
+  OWNED
+  LICENSED
+  PUBLIC
+  UNKNOWN
+}
+
+enum UploadTicketState {
+  OPEN
+  COMPLETED
+  ABORTED
+}
+
+enum Selection {
+  UNMARKED
+  PICKED
+  REJECTED
+}
+
+enum ProjectType {
+  BRAND_VIDEO
+  EVENT
+  PRODUCT
+  SOCIAL
+  TRAINING
+  OTHER
+}
+
+enum ProjectStatus {
+  PLANNING
+  PRODUCING
+  REVIEWING
+  APPROVED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum ProductionStage {
+  SORTING
+  ROUGH_CUT
+  COLORING
+  INTERNAL_REVIEW
+  APPROVING
+  APPROVED
+  PUBLISHED
+}
+
+enum VersionStatus {
+  IN_PROGRESS
+  APPROVED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum GradeScope {
+  GLOBAL
+  CLIP
+}
+
+enum MediaJobType {
+  PROXY_TRANSCODE
+  THUMBNAIL
+  AUDIO_ANALYZE
+  ROUGH_PREVIEW
+  GRADED_PROXY
+  REVIEW_FRAME
+  MASTER_EXPORT
+  PLATFORM_EXPORT
+  PLATFORM_UPLOAD
+}
+
+enum MediaJobStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELED
+}
+
+enum MediaJobTarget {
+  ASSET
+  VERSION
+  REVIEW_COMMENT
+  PUBLISH_TASK
+}
+
+model Asset {
+  id               String      @id @default(uuid()) @db.Uuid
+  name             String      @db.VarChar(255)
+  type             AssetType
+  status           AssetStatus @default(UPLOADING)
+  storageKey       String      @unique @map("storage_key") @db.VarChar(512)
+  originalName     String      @map("original_name") @db.VarChar(512)
+  mimeType         String      @map("mime_type") @db.VarChar(128)
+  sizeBytes        BigInt      @map("size_bytes")
+  checksum         String      @db.Char(64)
+  durationMs       Int?        @map("duration_ms")
+  width            Int?
+  height           Int?
+  fps              Float?
+  codec            String?     @db.VarChar(64)
+  bitrate          Int?
+  audioChannels    Int?        @map("audio_channels")
+  sampleRate       Int?        @map("sample_rate")
+  proxyKey         String?     @map("proxy_key") @db.VarChar(512)
+  thumbnailKey     String?     @map("thumbnail_key") @db.VarChar(512)
+  posterKey        String?     @map("poster_key") @db.VarChar(512)
+  waveformKey      String?     @map("waveform_key") @db.VarChar(512)
+  rightsType       RightsType  @default(UNKNOWN) @map("rights_type")
+  rightsHolder     String?     @map("rights_holder") @db.VarChar(128)
+  rightsExpiresAt  DateTime?   @map("rights_expires_at") @db.Timestamptz(3)
+  rightsScope      String?     @map("rights_scope") @db.VarChar(255)
+  capturedAt       DateTime?   @map("captured_at") @db.Timestamptz(3)
+  location         String?     @db.VarChar(128)
+  tags             String[]    @default([])
+  isPublic         Boolean     @default(false) @map("is_public")
+  source           AssetSource @default(UPLOAD)
+  provenance       Json?
+  generatedByJobId String?     @map("generated_by_job_id") @db.Uuid
+  uploadedById     String      @map("uploaded_by_id") @db.Uuid
+  departmentId     String      @map("department_id") @db.Uuid
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt        DateTime?   @map("deleted_at") @db.Timestamptz(3)
+
+  generatedByJob   AIGenerationJob?    @relation(fields: [generatedByJobId], references: [id], onDelete: Restrict)
+  generationOutput AIGenerationOutput?
+  uploadedBy       User                @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  department       Department          @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  projects         ProjectAsset[]
+  projectCovers    Project[]
+  publishCovers    PublishTask[]
+  lutGrades        ColorGrade[]
+  tickets          UploadTicket[]
+
+  @@unique([id, generatedByJobId], map: "uq_assets_id_generated_by_job_id")
+  @@index([checksum, deletedAt], map: "idx_assets_checksum_deleted_at")
+  @@index([departmentId, deletedAt], map: "idx_assets_department_id_deleted_at")
+  @@index([uploadedById, deletedAt], map: "idx_assets_uploaded_by_id_deleted_at")
+  @@index([status, type, deletedAt], map: "idx_assets_status_type_deleted_at")
+  @@index([isPublic, deletedAt], map: "idx_assets_is_public_deleted_at")
+  @@index([rightsExpiresAt], map: "idx_assets_rights_expires_at")
+  @@index([generatedByJobId], map: "idx_assets_generated_by_job_id")
+  @@index([tags], type: Gin, map: "idx_assets_tags")
+  @@map("assets")
+}
+
+model UploadTicket {
+  id              String            @id @default(uuid()) @db.Uuid
+  storageUploadId String            @unique @map("storage_upload_id") @db.Text
+  storageKey      String            @unique @map("storage_key") @db.VarChar(512)
+  originalName    String            @map("original_name") @db.VarChar(512)
+  mimeType        String            @map("mime_type") @db.VarChar(128)
+  checksum        String            @db.Char(64)
+  sizeBytes       BigInt            @map("size_bytes")
+  partSize        Int               @map("part_size")
+  type            AssetType
+  status          UploadTicketState @default(OPEN)
+  expiresAt       DateTime          @map("expires_at") @db.Timestamptz(3)
+  assetId         String?           @map("asset_id") @db.Uuid
+  uploadedById    String            @map("uploaded_by_id") @db.Uuid
+  departmentId    String            @map("department_id") @db.Uuid
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  asset      Asset?     @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  uploadedBy User       @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+
+  @@index([uploadedById, checksum, status], map: "idx_upload_tickets_owner_checksum_status")
+  @@index([status, expiresAt], map: "idx_upload_tickets_status_expires_at")
+  @@index([assetId], map: "idx_upload_tickets_asset_id")
+  @@index([departmentId], map: "idx_upload_tickets_department_id")
+  @@map("upload_tickets")
+}
+
+model Project {
+  id           String        @id @default(uuid()) @db.Uuid
+  code         String        @unique @db.VarChar(64)
+  name         String        @db.VarChar(255)
+  type         ProjectType
+  status       ProjectStatus @default(PLANNING)
+  description  String?       @db.VarChar(5000)
+  ownerId      String        @map("owner_id") @db.Uuid
+  departmentId String        @map("department_id") @db.Uuid
+  startDate    DateTime?     @map("start_date") @db.Date
+  dueDate      DateTime?     @map("due_date") @db.Date
+  budgetCents  BigInt?       @map("budget_cents")
+  coverAssetId String?       @map("cover_asset_id") @db.Uuid
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt    DateTime?     @map("deleted_at") @db.Timestamptz(3)
+
+  owner        User               @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  department   Department         @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  coverAsset   Asset?             @relation(fields: [coverAssetId], references: [id], onDelete: Restrict)
+  assets       ProjectAsset[]
+  versions     VideoVersion[]
+  approvals    ApprovalInstance[]
+  publishTasks PublishTask[]
+
+  @@index([departmentId, deletedAt], map: "idx_projects_department_id_deleted_at")
+  @@index([status, type, deletedAt], map: "idx_projects_status_type_deleted_at")
+  @@index([ownerId, deletedAt], map: "idx_projects_owner_id_deleted_at")
+  @@index([coverAssetId], map: "idx_projects_cover_asset_id")
+  @@map("projects")
+}
+
+model ProjectAsset {
+  id        String    @id @default(uuid()) @db.Uuid
+  projectId String    @map("project_id") @db.Uuid
+  assetId   String    @map("asset_id") @db.Uuid
+  selection Selection @default(UNMARKED)
+  rating    Int?
+  bin       String?   @db.VarChar(64)
+  note      String?   @db.VarChar(512)
+  addedById String    @map("added_by_id") @db.Uuid
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  asset   Asset   @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  addedBy User    @relation(fields: [addedById], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, assetId], map: "uq_project_assets_project_id_asset_id")
+  @@index([projectId, selection], map: "idx_project_assets_project_id_selection")
+  @@index([assetId], map: "idx_project_assets_asset_id")
+  @@index([addedById], map: "idx_project_assets_added_by_id")
+  @@map("project_assets")
+}
+
+model VideoVersion {
+  id               String          @id @default(uuid()) @db.Uuid
+  projectId        String          @map("project_id") @db.Uuid
+  versionNo        Int             @map("version_no")
+  productionStage  ProductionStage @default(SORTING) @map("production_stage")
+  status           VersionStatus   @default(IN_PROGRESS)
+  title            String          @db.VarChar(255)
+  cutList          Json            @map("cut_list")
+  masterKey        String?         @map("master_key") @db.VarChar(512)
+  masterDurationMs Int?            @map("master_duration_ms")
+  masterWidth      Int?            @map("master_width")
+  masterHeight     Int?            @map("master_height")
+  gradedProxyKey   String?         @map("graded_proxy_key") @db.VarChar(512)
+  gradeDirty       Boolean         @default(false) @map("grade_dirty")
+  lockedAt         DateTime?       @map("locked_at") @db.Timestamptz(3)
+  lockedById       String?         @map("locked_by_id") @db.Uuid
+  approvedAt       DateTime?       @map("approved_at") @db.Timestamptz(3)
+  createdById      String          @map("created_by_id") @db.Uuid
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt        DateTime?       @map("deleted_at") @db.Timestamptz(3)
+
+  project      Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  createdBy    User               @relation("VersionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  lockedBy     User?              @relation("VersionLocker", fields: [lockedById], references: [id], onDelete: Restrict)
+  snapshots    VersionSnapshot[]
+  editLock     VersionEditLock?
+  grades       ColorGrade[]
+  comments     ReviewComment[]
+  approvals    ApprovalInstance[]
+  publishTasks PublishTask[]
+  masters      MasterRender[]
+  envelopes    AudioEnvelope[]
+
+  @@unique([projectId, versionNo], map: "uq_video_versions_project_id_version_no")
+  @@unique([id, projectId], map: "uq_video_versions_id_project_id")
+  @@index([projectId, status, deletedAt], map: "idx_video_versions_project_status_deleted_at")
+  @@index([productionStage, deletedAt], map: "idx_video_versions_production_stage_deleted_at")
+  @@index([createdById], map: "idx_video_versions_created_by_id")
+  @@index([lockedById], map: "idx_video_versions_locked_by_id")
+  @@map("video_versions")
+}
+
+model VersionSnapshot {
+  id          String   @id @default(uuid()) @db.Uuid
+  versionId   String   @map("version_id") @db.Uuid
+  timeline    Json
+  label       String?  @db.VarChar(128)
+  createdById String   @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  version   VideoVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  createdBy User         @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([versionId, createdAt], map: "idx_version_snapshots_version_id_created_at")
+  @@index([createdById], map: "idx_version_snapshots_created_by_id")
+  @@map("version_snapshots")
+}
+
+model VersionEditLock {
+  versionId   String   @id @map("version_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  acquiredAt  DateTime @default(now()) @map("acquired_at") @db.Timestamptz(3)
+  heartbeatAt DateTime @default(now()) @map("heartbeat_at") @db.Timestamptz(3)
+
+  version VideoVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  user    User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId], map: "idx_version_edit_locks_user_id")
+  @@index([heartbeatAt], map: "idx_version_edit_locks_heartbeat_at")
+  @@map("version_edit_locks")
+}
+
+model ColorGrade {
+  id              String     @id @default(uuid()) @db.Uuid
+  versionId       String     @map("version_id") @db.Uuid
+  scope           GradeScope
+  clipRef         String?    @map("clip_ref") @db.VarChar(64)
+  order           Int        @default(0)
+  exposure        Float      @default(0)
+  contrast        Float      @default(0)
+  saturation      Float      @default(1)
+  brightness      Float      @default(0)
+  temperature     Float      @default(0)
+  tint            Float      @default(0)
+  shadowsHue      Float      @default(0) @map("shadows_hue")
+  shadowsSat      Float      @default(0) @map("shadows_sat")
+  shadowsLight    Float      @default(0) @map("shadows_light")
+  midtonesHue     Float      @default(0) @map("midtones_hue")
+  midtonesSat     Float      @default(0) @map("midtones_sat")
+  midtonesLight   Float      @default(0) @map("midtones_light")
+  highlightsHue   Float      @default(0) @map("highlights_hue")
+  highlightsSat   Float      @default(0) @map("highlights_sat")
+  highlightsLight Float      @default(0) @map("highlights_light")
+  lutAssetId      String?    @map("lut_asset_id") @db.Uuid
+  lutIntensity    Float      @default(1) @map("lut_intensity")
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime?  @map("deleted_at") @db.Timestamptz(3)
+
+  version  VideoVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  lutAsset Asset?       @relation(fields: [lutAssetId], references: [id], onDelete: Restrict)
+
+  @@index([versionId, scope, clipRef, order], map: "idx_color_grades_version_scope_clip_order")
+  @@index([lutAssetId], map: "idx_color_grades_lut_asset_id")
+  @@map("color_grades")
+}
+
+model AudioEnvelope {
+  id        String   @id @default(uuid()) @db.Uuid
+  versionId String   @map("version_id") @db.Uuid
+  trackId   String   @map("track_id") @db.VarChar(128)
+  clipRef   String?  @map("clip_ref") @db.VarChar(64)
+  points    Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  version VideoVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  // PostgreSQL NULLS NOT DISTINCT treats the whole track as a single target.
+  @@unique([versionId, trackId, clipRef], map: "uq_audio_envelopes_target")
+  @@map("audio_envelopes")
+}
+
+model SubtitleStyle {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @db.VarChar(128)
+  style     Json
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  @@map("subtitle_styles")
+}
+
+model MediaJob {
+  id             String         @id @default(uuid()) @db.Uuid
+  type           MediaJobType
+  status         MediaJobStatus @default(QUEUED)
+  targetType     MediaJobTarget @map("target_type")
+  targetId       String         @map("target_id") @db.Uuid
+  params         Json
+  progress       Int            @default(0)
+  attempt        Int            @default(0)
+  errorMessage   String?        @map("error_message") @db.Text
+  workerId       String?        @map("worker_id") @db.VarChar(64)
+  idempotencyKey String?        @unique @map("idempotency_key") @db.VarChar(128)
+  runAfter       DateTime       @default(now()) @map("run_after") @db.Timestamptz(3)
+  startedAt      DateTime?      @map("started_at") @db.Timestamptz(3)
+  finishedAt     DateTime?      @map("finished_at") @db.Timestamptz(3)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  masters MasterRender[]
+
+  @@index([status, runAfter, createdAt], map: "idx_media_jobs_status_run_after_created_at")
+  @@index([targetType, targetId, type], map: "idx_media_jobs_target_type_id_job_type")
+  @@map("media_jobs")
+}

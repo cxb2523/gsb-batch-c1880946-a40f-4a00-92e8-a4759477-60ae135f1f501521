@@ -1,0 +1,123 @@
+:root {
+  color-scheme: light;
+  --studio-bg: #f4f5fa;
+  --studio-panel: #fff;
+  --studio-ink: #202033;
+  --studio-muted: #69697e;
+  --studio-line: #e5e6ef;
+  --studio-accent: #6245dd;
+  --studio-accent-deep: #4e34c6;
+  --studio-sidebar: #151522;
+  --studio-sidebar-width: 232px;
+  --studio-elevation: 0 2px 3px rgb(23 23 44 / 3%), 0 12px 34px rgb(31 30 59 / 4%);
+  font-family: Inter, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+body {
+  color: var(--studio-ink);
+  background: var(--studio-bg);
+}
+
+#root {
+  min-height: 100dvh;
+}
+
+:where(.studio-shell, .studio-login) :where(a, button):focus-visible {
+  outline: 2px solid #8975ff;
+  outline-offset: 3px;
+}
+
+.studio-mark {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 11px;
+  color: #fff;
+  background: linear-gradient(145deg, #8d77ff, #5b3edc);
+  box-shadow: 0 4px 14px rgb(103 72 234 / 40%);
+}
+
+.studio-brand-label {
+  display: grid;
+  gap: 3px;
+  line-height: 1.1;
+}
+
+.studio-brand-label strong {
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+}
+
+.studio-brand-label small {
+  color: #c9c2de;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.075em;
+}
+
+.studio-scene,
+.studio-light {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.studio-scene {
+  z-index: -2;
+  background: #1a192f url('../assets/studio-camera.webp') center / cover no-repeat;
+  transform-origin: 70% 56%;
+  animation: studio-dolly 4.8s cubic-bezier(0.19, 0.6, 0.29, 1) both;
+}
+
+.studio-light {
+  z-index: -1;
+  inset: -30% -20%;
+  background: radial-gradient(ellipse at 71% 37%, rgb(167 133 255 / 30%), transparent 40%);
+  opacity: 0.42;
+  animation: studio-light-drift 4.8s ease-out both;
+}
+
+@keyframes studio-dolly {
+  from {
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  to {
+    transform: scale(1.15) translate3d(-1%, 0.8%, 0);
+  }
+}
+
+@keyframes studio-light-drift {
+  from {
+    opacity: 0.12;
+    transform: translate3d(5%, -4%, 0);
+  }
+  to {
+    opacity: 0.46;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes studio-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where(.studio-shell, .studio-login) *,
+  :where(.studio-shell, .studio-login) *::before,
+  :where(.studio-shell, .studio-login) *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

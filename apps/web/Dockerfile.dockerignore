@@ -1,0 +1,8 @@
+**
+!apps/
+apps/**
+!apps/web/
+apps/web/**
+!apps/web/nginx.conf
+!apps/web/dist/
+!apps/web/dist/**

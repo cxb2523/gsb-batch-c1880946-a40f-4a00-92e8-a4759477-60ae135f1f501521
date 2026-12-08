@@ -1,0 +1,91 @@
+.grading {
+  display: grid;
+  gap: 12px;
+}
+
+.grade-comparison,
+.grade-workspace,
+.grade-wheels {
+  display: grid;
+  gap: 12px;
+}
+
+.grade-comparison {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.grade-comparison > div,
+.grade-sliders,
+.grade-wheel {
+  border: 1px solid #d9e0e8;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.grade-comparison video {
+  display: block;
+  width: 100%;
+  max-height: 48vh;
+  background: #161c27;
+}
+
+.grade-workspace {
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 4fr);
+}
+
+.grade-workspace aside button {
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+
+.grade-layer-controls,
+.grade-sliders,
+.grade-wheels {
+  margin-top: 12px;
+}
+
+.grade-wheels {
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+}
+
+.grade-sliders label,
+.grade-wheel label {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) 40px;
+  gap: 5px;
+  align-items: center;
+  margin-block: 6px;
+}
+
+.grade-wheel-disc {
+  position: relative;
+  width: min(100%, 112px);
+  aspect-ratio: 1;
+  margin: 0 auto 12px;
+  touch-action: none;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, white, transparent 74%),
+    conic-gradient(from 90deg, red, yellow, lime, cyan, blue, magenta, red);
+  cursor: crosshair;
+}
+
+.grade-wheel-disc span {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #101828;
+  transform: translate(-50%, -50%);
+}
+
+.grade-lut-select {
+  width: min(100%, 360px);
+}
+
+@media (max-width: 650px) {
+  .grade-workspace {
+    grid-template-columns: 1fr;
+  }
+}

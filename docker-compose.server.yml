@@ -1,0 +1,73 @@
+services:
+  db:
+    ports: !reset []
+    restart: unless-stopped
+
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.56}
+    command:
+      [
+        'mini',
+        '-dir=/data',
+        '-s3.allowedOrigins=${STORAGE_ALLOWED_ORIGINS:-http://${WEB_BIND_ADDRESS:?Set WEB_BIND_ADDRESS to the host bind address}:${WEB_PORT:-8080}}',
+      ]
+    ports: !override
+      - '${WEB_BIND_ADDRESS:?Set WEB_BIND_ADDRESS to the host bind address}:${S3_PORT:-8333}:8333'
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      TRUST_PROXY_HOPS: 1
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://${WEB_BIND_ADDRESS:?Set WEB_BIND_ADDRESS to the host bind address}:${WEB_PORT:-8080}}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the Compose database URL}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET}
+      PUBLISH_MOCK_ENABLED: ${PUBLISH_MOCK_ENABLED:-false}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      AI_MOCK_ENGINE_ENABLED: ${AI_MOCK_ENGINE_ENABLED:-false}
+      AI_COMFY_BASE_URL: ${AI_COMFY_BASE_URL:-}
+      AI_COMFY_ALLOWED_URLS: ${AI_COMFY_ALLOWED_URLS:-}
+      AI_ENGINE_ENCRYPTION_KEY: ${AI_ENGINE_ENCRYPTION_KEY:-}
+      AI_COMFY_TOKEN: ${AI_COMFY_TOKEN:-}
+      STORAGE_ENDPOINT: http://seaweedfs:8333
+      STORAGE_PUBLIC_ENDPOINT: ${STORAGE_PUBLIC_ENDPOINT:-http://${WEB_BIND_ADDRESS:?Set WEB_BIND_ADDRESS to the host bind address}:${S3_PORT:-8333}}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-video-assets}
+      STORAGE_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY_ID:?Set STORAGE_ACCESS_KEY_ID}
+      STORAGE_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY:?Set STORAGE_SECRET_ACCESS_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/api/v1/health',{signal:AbortSignal.timeout(2500)}).then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})"
+      interval: 10s
+      timeout: 4s
+      retries: 6
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - '${WEB_BIND_ADDRESS:?Set WEB_BIND_ADDRESS to the host bind address}:${WEB_PORT:-8080}:80'
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the Compose database URL}
+      PUBLISH_PUBLIC_ORIGIN: ${PUBLISH_PUBLIC_ORIGIN:-http://${WEB_BIND_ADDRESS:?Set WEB_BIND_ADDRESS to the host bind address}:${WEB_PORT:-8080}}
+    restart: unless-stopped

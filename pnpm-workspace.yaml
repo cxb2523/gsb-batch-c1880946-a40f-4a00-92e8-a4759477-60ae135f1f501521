@@ -1,0 +1,24 @@
+packages:
+  - apps/*
+  - packages/*
+
+allowBuilds:
+  '@prisma/client': true
+  '@prisma/engines': true
+  argon2: true
+  cpu-features: false
+  msw: false
+  protobufjs: false
+  prisma: true
+  ssh2: false
+  esbuild: true
+
+minimumReleaseAgeExclude:
+  - '@aws-sdk/client-s3@3.1184.0'
+  - '@aws-sdk/lib-storage@3.1184.0'
+  - '@aws-sdk/s3-request-presigner@3.1184.0'
+  - axios@1.22.0
+
+overrides:
+  '@ant-design/pro-layout>path-to-regexp': 8.4.0
+  '@fastify/swagger-ui>@fastify/static': 10.1.1

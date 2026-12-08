@@ -1,0 +1,3 @@
+pnpm --filter @video/contracts build
+pnpm exec lint-staged
+pnpm typecheck

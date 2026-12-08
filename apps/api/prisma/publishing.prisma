@@ -1,0 +1,193 @@
+enum PlatformCode {
+  DOUYIN
+  KUAISHOU
+  CHANNELS
+  BILIBILI
+  XIAOHONGSHU
+  YOUTUBE
+}
+
+enum PlatformAccountStatus {
+  ACTIVE
+  EXPIRED
+  INVALID
+  DISABLED
+}
+
+enum PublishTaskStatus {
+  PENDING_EXPORT
+  EXPORTING
+  EXPORTED
+  PUBLISHING
+  PUBLISHED
+  FAILED
+  CANCELED
+}
+
+enum MasterSpecKind {
+  MASTER
+  PLATFORM
+}
+
+enum MasterRenderStatus {
+  PENDING
+  RENDERING
+  READY
+  FAILED
+  SUPERSEDED
+}
+
+model PlatformAccount {
+  id              String                @id @default(uuid()) @db.Uuid
+  platform        PlatformCode
+  displayName     String                @map("display_name") @db.VarChar(128)
+  externalUserId  String?               @map("external_user_id") @db.VarChar(128)
+  status          PlatformAccountStatus @default(INVALID)
+  accessTokenEnc  String?               @map("access_token_enc") @db.Text
+  refreshTokenEnc String?               @map("refresh_token_enc") @db.Text
+  tokenExpiresAt  DateTime?             @map("token_expires_at") @db.Timestamptz(3)
+  scopes          String[]              @default([])
+  lastSyncAt      DateTime?             @map("last_sync_at") @db.Timestamptz(3)
+  createdById     String                @map("created_by_id") @db.Uuid
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt       DateTime?             @map("deleted_at") @db.Timestamptz(3)
+
+  createdBy User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  tasks     PublishTask[]
+
+  @@unique([id, platform], map: "uq_platform_accounts_id_platform")
+  @@index([platform, status, deletedAt], map: "idx_platform_accounts_platform_status_deleted_at")
+  @@index([createdById], map: "idx_platform_accounts_created_by_id")
+  @@map("platform_accounts")
+}
+
+model PlatformPreset {
+  id            String       @id @default(uuid()) @db.Uuid
+  code          PlatformCode @unique
+  displayName   String       @map("display_name") @db.VarChar(64)
+  maxDurationMs Int?         @map("max_duration_ms")
+  maxSizeBytes  BigInt?      @map("max_size_bytes")
+  aspectRatios  String[]     @default([]) @map("aspect_ratios")
+  width         Int
+  height        Int
+  videoCodec    String       @map("video_codec") @db.VarChar(32)
+  audioCodec    String       @map("audio_codec") @db.VarChar(32)
+  videoBitrate  Int          @map("video_bitrate")
+  audioBitrate  Int          @map("audio_bitrate")
+  container     String       @default("mp4") @db.VarChar(32)
+  titleMaxLen   Int          @map("title_max_len")
+  descMaxLen    Int          @map("desc_max_len")
+  tagMaxCount   Int          @map("tag_max_count")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("platform_presets")
+}
+
+model PublishTask {
+  id             String            @id @default(uuid()) @db.Uuid
+  versionId      String            @map("version_id") @db.Uuid
+  projectId      String            @map("project_id") @db.Uuid
+  platform       PlatformCode
+  accountId      String            @map("account_id") @db.Uuid
+  aspectRatio    String            @map("aspect_ratio") @db.VarChar(16)
+  title          String            @db.VarChar(255)
+  description    String?           @db.Text
+  coverAssetId   String?           @map("cover_asset_id") @db.Uuid
+  tags           String[]          @default([])
+  topicIds       String[]          @default([]) @map("topic_ids")
+  scheduledAt    DateTime?         @map("scheduled_at") @db.Timestamptz(3)
+  status         PublishTaskStatus @default(PENDING_EXPORT)
+  masterRenderId String?           @map("master_render_id") @db.Uuid
+  exportKey      String?           @map("export_key") @db.VarChar(512)
+  platformTaskId String?           @map("platform_task_id") @db.VarChar(255)
+  publishUrl     String?           @map("publish_url") @db.Text
+  publishedAt    DateTime?         @map("published_at") @db.Timestamptz(3)
+  errorCode      String?           @map("error_code") @db.VarChar(80)
+  errorMessage   String?           @map("error_message") @db.Text
+  retryCount     Int               @default(0) @map("retry_count")
+  idempotencyKey String            @unique @map("idempotency_key") @db.VarChar(128)
+  createdById    String            @map("created_by_id") @db.Uuid
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  version      VideoVersion    @relation(fields: [versionId, projectId], references: [id, projectId], onDelete: Restrict, onUpdate: Restrict)
+  project      Project         @relation(fields: [projectId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  account      PlatformAccount @relation(fields: [accountId, platform], references: [id, platform], onDelete: Restrict, onUpdate: Restrict)
+  coverAsset   Asset?          @relation(fields: [coverAssetId], references: [id], onDelete: Restrict)
+  masterRender MasterRender?   @relation(fields: [masterRenderId, versionId], references: [id, versionId], onDelete: Restrict, onUpdate: Restrict)
+  createdBy    User            @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([projectId, status, createdAt], map: "idx_publish_tasks_project_status_created_at")
+  @@index([versionId, status], map: "idx_publish_tasks_version_id_status")
+  @@index([status, scheduledAt], map: "idx_publish_tasks_status_scheduled_at")
+  @@index([accountId, status], map: "idx_publish_tasks_account_id_status")
+  @@index([platform, status], map: "idx_publish_tasks_platform_status")
+  @@index([masterRenderId], map: "idx_publish_tasks_master_render_id")
+  @@index([coverAssetId], map: "idx_publish_tasks_cover_asset_id")
+  @@index([createdById], map: "idx_publish_tasks_created_by_id")
+  @@map("publish_tasks")
+}
+
+model MasterSpec {
+  id            String         @id @default(uuid()) @db.Uuid
+  code          String         @unique @db.VarChar(64)
+  displayName   String         @map("display_name") @db.VarChar(64)
+  kind          MasterSpecKind @default(MASTER)
+  aspectRatio   String         @map("aspect_ratio") @db.VarChar(16)
+  width         Int
+  height        Int
+  fps           Float
+  videoCodec    String         @map("video_codec") @db.VarChar(32)
+  videoBitrate  Int            @map("video_bitrate")
+  audioCodec    String         @map("audio_codec") @db.VarChar(32)
+  audioBitrate  Int            @map("audio_bitrate")
+  audioChannels Int            @map("audio_channels")
+  sampleRate    Int            @default(48000) @map("sample_rate")
+  audioBitDepth Int?           @map("audio_bit_depth")
+  container     String         @db.VarChar(32)
+  colorSpace    String         @map("color_space") @db.VarChar(32)
+  bitDepth      Int            @map("bit_depth")
+  audioLoudness Float          @map("audio_loudness")
+  builtin       Boolean        @default(false)
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime?      @map("deleted_at") @db.Timestamptz(3)
+
+  renders MasterRender[]
+
+  @@index([kind, deletedAt], map: "idx_master_specs_kind_deleted_at")
+  @@map("master_specs")
+}
+
+model MasterRender {
+  id                 String             @id @default(uuid()) @db.Uuid
+  versionId          String             @map("version_id") @db.Uuid
+  specId             String             @map("spec_id") @db.Uuid
+  jobId              String?            @map("job_id") @db.Uuid
+  status             MasterRenderStatus @default(PENDING)
+  storageKey         String?            @map("storage_key") @db.VarChar(512)
+  durationMs         Int?               @map("duration_ms")
+  sizeBytes          BigInt?            @map("size_bytes")
+  checksum           String?            @db.Char(64)
+  sourceTimelineHash String?            @map("source_timeline_hash") @db.Char(64)
+  renderedAt         DateTime?          @map("rendered_at") @db.Timestamptz(3)
+  createdById        String             @map("created_by_id") @db.Uuid
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt          DateTime?          @map("deleted_at") @db.Timestamptz(3)
+
+  version      VideoVersion  @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  spec         MasterSpec    @relation(fields: [specId], references: [id], onDelete: Restrict)
+  job          MediaJob?     @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  createdBy    User          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  publishTasks PublishTask[]
+
+  @@unique([id, versionId], map: "uq_master_renders_id_version_id")
+  @@index([versionId, specId, sourceTimelineHash], map: "idx_master_renders_version_spec_timeline_hash")
+  @@index([specId, status, deletedAt], map: "idx_master_renders_spec_status_deleted_at")
+  @@index([jobId], map: "idx_master_renders_job_id")
+  @@index([createdById], map: "idx_master_renders_created_by_id")
+  @@map("master_renders")
+}

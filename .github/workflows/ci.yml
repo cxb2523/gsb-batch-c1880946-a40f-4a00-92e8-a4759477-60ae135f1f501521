@@ -1,0 +1,33 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --global pnpm@11.24.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:generate
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - name: Check Docker for PostgreSQL migration tests
+        run: docker info
+      - name: Install ffmpeg for media integration tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pnpm test
+      - run: pnpm build
+      - name: Install Chromium for editor pixel regression
+        run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:pixels
+      - name: Router acceptance from Nginx-served production build
+        # 深链接、登录回跳与权限守卫必须在「Nginx 加载生产构建」下验证：
+        # 只测路由表测不出 Nginx 的 try_files 兜底失效。
+        run: pnpm test:router

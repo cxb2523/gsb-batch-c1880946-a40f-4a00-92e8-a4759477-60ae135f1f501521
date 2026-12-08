@@ -1,0 +1,78 @@
+name: videosystem
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: video_platform
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'video_platform']
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.56
+    command:
+      [
+        'mini',
+        '-dir=/data',
+        '-s3.allowedOrigins=${STORAGE_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}',
+      ]
+    environment:
+      AWS_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY_ID:?Set STORAGE_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY:?Set STORAGE_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${STORAGE_BUCKET:-video-assets}
+    ports:
+      - '127.0.0.1:8333:8333'
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ['CMD', 'curl', '--fail', '--silent', '--show-error', 'http://127.0.0.1:8333/healthz']
+      interval: 3s
+      start_period: 10s
+      timeout: 3s
+      retries: 15
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: worker
+    environment:
+      DATABASE_URL: ${WORKER_DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/video_platform?schema=public}
+      STORAGE_ENDPOINT: http://seaweedfs:8333
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-video-assets}
+      STORAGE_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY_ID:?Set STORAGE_ACCESS_KEY_ID}
+      STORAGE_SECRET_ACCESS_KEY: ${STORAGE_SECRET_ACCESS_KEY:?Set STORAGE_SECRET_ACCESS_KEY}
+      FFMPEG_PATH: ${FFMPEG_PATH:-/usr/bin/ffmpeg}
+      FFPROBE_PATH: ${FFPROBE_PATH:-/usr/bin/ffprobe}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      PUBLISH_MOCK_ENABLED: ${PUBLISH_MOCK_ENABLED:-false}
+      PUBLISH_MOCK_SCENARIO: ${PUBLISH_MOCK_SCENARIO:-SUCCESS}
+      PUBLISH_PUBLIC_ORIGIN: ${PUBLISH_PUBLIC_ORIGIN:-http://localhost:5173}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+      AI_MOCK_ENGINE_ENABLED: ${AI_MOCK_ENGINE_ENABLED:-false}
+      AI_COMFY_BASE_URL: ${AI_COMFY_BASE_URL:-}
+      AI_COMFY_ALLOWED_URLS: ${AI_COMFY_ALLOWED_URLS:-}
+      AI_COMFY_CONCURRENCY: ${AI_COMFY_CONCURRENCY:-1}
+      AI_COMFY_TARGETED_INTERRUPT: ${AI_COMFY_TARGETED_INTERRUPT:-false}
+      AI_ENGINE_ENCRYPTION_KEY: ${AI_ENGINE_ENCRYPTION_KEY:-}
+      AI_COMFY_TOKEN: ${AI_COMFY_TOKEN:-}
+      MOCK_VENDOR_SCENARIO: ${MOCK_VENDOR_SCENARIO:-ok}
+    depends_on:
+      db:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    profiles: ['worker']
+
+volumes:
+  postgres-data:
+  seaweedfs-data:

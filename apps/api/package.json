@@ -1,0 +1,41 @@
+{
+  "name": "@video/api",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "node dist/server.js",
+    "worker": "node dist/worker/index.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "storage:check": "tsx scripts/check-storage.ts",
+    "openapi:export": "tsx scripts/export-openapi.ts",
+    "db:generate": "prisma generate",
+    "db:validate": "prisma validate",
+    "db:migrate": "prisma migrate deploy",
+    "db:seed": "prisma db seed",
+    "test:migration": "vitest run test/migrations.test.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1184.0",
+    "@aws-sdk/lib-storage": "3.1184.0",
+    "@aws-sdk/s3-request-presigner": "3.1184.0",
+    "@fastify/cookie": "11.1.5",
+    "@fastify/swagger": "9.9.5",
+    "@fastify/swagger-ui": "5.2.6",
+    "@prisma/client": "6.19.3",
+    "@video/contracts": "workspace:*",
+    "argon2": "0.45.2",
+    "fastify": "5.12.8",
+    "fastify-type-provider-zod": "4.0.2",
+    "jose": "6.2.19",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "12.2.2",
+    "@video/config": "workspace:*",
+    "prisma": "6.19.3",
+    "tsx": "4.23.15"
+  }
+}

@@ -1,0 +1,162 @@
+.sorting {
+  display: grid;
+  gap: 12px;
+  outline: none;
+}
+
+.sorting h2,
+.sorting h4 {
+  margin: 0;
+}
+
+.sort-header,
+.sort-controls,
+.sort-actions,
+.sort-bins {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.sort-header > div {
+  margin-inline-end: auto;
+}
+.sort-header span {
+  margin-inline-start: 12px;
+  color: #595959;
+}
+.sort-controls .ant-input-search,
+.sort-actions .ant-input-search {
+  width: min(215px, 100%);
+}
+
+.sort-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 310px);
+  gap: 16px;
+  align-items: start;
+}
+
+.sort-pool,
+.sort-sidebar {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #e3e8ef;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.sort-pool > .ant-btn {
+  margin-top: 8px;
+}
+.sort-grid {
+  position: relative;
+  height: clamp(260px, 58vh, 600px);
+  overflow: auto;
+}
+.sort-grid-window {
+  position: absolute;
+  inset-inline: 0;
+  display: grid;
+  gap: 10px;
+}
+.sort-grid:focus-visible,
+.sort-card-button:focus-visible {
+  outline: 2px solid #1677ff;
+  outline-offset: -2px;
+}
+
+.sort-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid #e3e8ef;
+  background: #fff;
+}
+
+.sort-card[data-active='true'] {
+  border-color: #1677ff;
+  box-shadow: inset 0 0 0 1px #1677ff;
+}
+.sort-card[draggable='true'] {
+  cursor: grab;
+}
+
+.sort-card-button {
+  display: grid;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.sort-thumb {
+  display: grid;
+  place-items: center;
+  height: 86px;
+  background: #edf1f7;
+  color: #526277;
+  overflow: hidden;
+}
+.sort-thumb img {
+  width: 100%;
+  height: 86px;
+  object-fit: cover;
+}
+.sort-card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 8px;
+}
+.sort-card-status {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding-inline: 8px;
+}
+.sort-card-status .ant-tag {
+  margin: 0;
+}
+.sort-rating {
+  color: #835800;
+}
+.sort-sidebar {
+  display: grid;
+  gap: 10px;
+}
+.sort-sidebar img,
+.sort-sidebar video,
+.sort-sidebar audio {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  border-radius: 6px;
+}
+.sort-sidebar video {
+  background: #10151d;
+}
+.sort-picker-row {
+  padding: 4px 2px;
+  overflow-wrap: anywhere;
+}
+.sort-picker-row[draggable='true'] {
+  cursor: grab;
+}
+.sort-picker-help,
+.sort-empty {
+  margin: 0;
+  color: #595959;
+}
+
+@media (max-width: 900px) {
+  .sort-workspace {
+    grid-template-columns: 1fr;
+  }
+}

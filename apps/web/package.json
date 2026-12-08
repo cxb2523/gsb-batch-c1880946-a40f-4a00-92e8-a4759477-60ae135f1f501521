@@ -1,0 +1,40 @@
+{
+  "name": "@video/web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@ant-design/pro-components": "2.8.10",
+    "@tanstack/react-query": "5.108.4",
+    "@video/contracts": "workspace:*",
+    "@xyflow/react": "13.0.3",
+    "antd": "5.29.3",
+    "axios": "1.22.0",
+    "hash-wasm": "4.12.0",
+    "hls.js": "1.7.4",
+    "mp4box": "2.6.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-router": "7.18.7"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "10.4.1",
+    "@testing-library/jest-dom": "6.9.1",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "18.3.32",
+    "@types/react-dom": "18.3.7",
+    "@video/config": "workspace:*",
+    "@vitejs/plugin-react": "4.7.0",
+    "jsdom": "26.1.0",
+    "msw": "2.12.10",
+    "vite": "6.4.6",
+    "vitest": "4.1.12"
+  }
+}

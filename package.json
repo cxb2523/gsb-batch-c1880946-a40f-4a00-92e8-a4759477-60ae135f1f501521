@@ -1,0 +1,46 @@
+{
+  "name": "videosystem",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=9"
+  },
+  "scripts": {
+    "prepare": "husky",
+    "dev:api": "pnpm --filter @video/contracts build && pnpm --filter @video/api dev",
+    "dev:web": "pnpm --filter @video/contracts build && pnpm --filter @video/web dev",
+    "lint": "pnpm --filter @video/contracts build && eslint . --max-warnings 0",
+    "typecheck": "pnpm --filter @video/contracts build && pnpm -r typecheck",
+    "test": "pnpm --filter @video/contracts build && vitest run",
+    "test:pixels": "pnpm --filter @video/contracts build && tsc -p scripts/editor-pixels/tsconfig.json && playwright test --config scripts/editor-pixels/playwright.config.ts",
+    "test:router": "pnpm --filter @video/contracts build && node scripts/router-acceptance.mjs",
+    "build": "pnpm -r build",
+    "verify": "pnpm db:generate && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "storage:check": "pnpm --filter @video/api storage:check",
+    "openapi:export": "pnpm --filter @video/contracts build && pnpm --filter @video/api openapi:export",
+    "db:generate": "pnpm --filter @video/api db:generate",
+    "test:migration": "pnpm db:generate && pnpm --filter @video/contracts build && pnpm --filter @video/api test:migration"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "22.20.7",
+    "@video/config": "workspace:*",
+    "eslint": "10.16.0",
+    "husky": "9.1.7",
+    "lint-staged": "16.4.0",
+    "prettier": "3.10.1",
+    "typescript": "5.9.3",
+    "vite": "6.4.6",
+    "vitest": "4.1.12"
+  },
+  "prettier": "@video/config/prettier",
+  "lint-staged": {
+    "*.{ts,tsx}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{yml,yaml,json,css,html}": "prettier --write"
+  }
+}

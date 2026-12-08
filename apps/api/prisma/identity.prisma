@@ -1,0 +1,168 @@
+enum UserStatus {
+  ACTIVE
+  DISABLED
+  LOCKED
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  username     String     @db.VarChar(64)
+  email        String?    @db.VarChar(255)
+  displayName  String     @map("display_name") @db.VarChar(64)
+  passwordHash String     @map("password_hash") @db.VarChar(255)
+  status       UserStatus @default(ACTIVE)
+  departmentId String     @map("department_id") @db.Uuid
+  lastLoginAt  DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  deletedAt    DateTime?  @map("deleted_at") @db.Timestamptz(3)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  department          Department             @relation("DepartmentMembers", fields: [departmentId], references: [id], onDelete: Restrict)
+  departmentsLed      Department[]           @relation("DepartmentLeader")
+  roles               UserRole[]
+  auditLogs           AuditLog[]
+  sessions            AuthSession[]
+  ownedProjects       Project[]
+  uploadedAssets      Asset[]
+  uploadTickets       UploadTicket[]
+  sortedAssets        ProjectAsset[]
+  videoVersions       VideoVersion[]         @relation("VersionCreator")
+  lockedVersions      VideoVersion[]         @relation("VersionLocker")
+  versionSnapshots    VersionSnapshot[]
+  versionEditLocks    VersionEditLock[]
+  reviewComments      ReviewComment[]        @relation("CommentCreator")
+  resolvedComments    ReviewComment[]        @relation("CommentResolver")
+  approvalTemplates   ApprovalTemplate[]
+  approvalInstances   ApprovalInstance[]
+  actedApprovalNodes  ApprovalNode[]
+  approvalAssignments ApprovalNodeAssignee[]
+  platformAccounts    PlatformAccount[]
+  publishTasks        PublishTask[]
+  renderedMasters     MasterRender[]
+  aiWorkflows         AIWorkflow[]
+  aiRevisions         AIWorkflowRevision[]
+  aiJobs              AIGenerationJob[]
+
+  // Active usernames and email addresses are unique via partial indexes in the migration.
+  @@index([departmentId, deletedAt], map: "idx_users_department_id_deleted_at")
+  @@map("users")
+}
+
+model Department {
+  id        String    @id @default(uuid()) @db.Uuid
+  code      String    @unique @db.VarChar(64)
+  name      String    @db.VarChar(128)
+  parentId  String?   @map("parent_id") @db.Uuid
+  /// PostgreSQL C collation lets the unique B-tree support LIKE prefix queries.
+  path      String    @unique @db.Text
+  level     Int
+  order     Int       @default(0)
+  leaderId  String?   @map("leader_id") @db.Uuid
+  enabled   Boolean   @default(true)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  parent    Department?       @relation("DepartmentTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children  Department[]      @relation("DepartmentTree")
+  leader    User?             @relation("DepartmentLeader", fields: [leaderId], references: [id], onDelete: Restrict)
+  users     User[]            @relation("DepartmentMembers")
+  projects  Project[]
+  assets    Asset[]
+  tickets   UploadTicket[]
+  workflows AIWorkflow[]
+  aiJobs    AIGenerationJob[]
+
+  @@index([parentId, deletedAt, order], map: "idx_departments_parent_id_deleted_at_order")
+  @@index([leaderId], map: "idx_departments_leader_id")
+  @@map("departments")
+}
+
+model Role {
+  id          String    @id @default(uuid()) @db.Uuid
+  code        String    @unique @db.VarChar(64)
+  name        String    @db.VarChar(64)
+  description String?   @db.VarChar(255)
+  isBuiltin   Boolean   @default(false) @map("is_builtin")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  users       UserRole[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique @db.VarChar(80)
+  description String?  @db.VarChar(255)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  userId    String   @map("user_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@id([userId, roleId])
+  @@index([roleId], map: "idx_user_roles_role_id")
+  @@map("user_roles")
+}
+
+model RolePermission {
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Restrict)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId], map: "idx_role_permissions_permission_id")
+  @@map("role_permissions")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String   @db.VarChar(80)
+  targetType String   @map("target_type") @db.VarChar(64)
+  targetId   String?  @map("target_id") @db.Uuid
+  before     Json?
+  after      Json?
+  ip         String?  @db.VarChar(64)
+  userAgent  String?  @map("user_agent") @db.Text
+  requestId  String?  @map("request_id") @db.VarChar(128)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([actorId, createdAt], map: "idx_audit_logs_actor_id_created_at")
+  @@index([targetType, targetId, createdAt], map: "idx_audit_logs_target_created_at")
+  @@map("audit_logs")
+}
+
+model AuthSession {
+  id        String   @id @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  refreshId String   @unique @map("refresh_id") @db.Uuid
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt], map: "idx_auth_sessions_user_id_expires_at")
+  @@map("auth_sessions")
+}

@@ -1,0 +1,93 @@
+.ai-studio {
+  display: grid;
+  gap: 12px;
+}
+
+.ai-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 310px);
+  gap: 12px;
+}
+
+.ai-canvas {
+  height: min(66vh, 720px);
+  min-height: 420px;
+  background: #f5f8fb;
+  border-radius: 8px;
+  border: 1px solid #dce3eb;
+}
+
+.ai-panel {
+  max-height: min(66vh, 720px);
+  overflow: auto;
+  background: white;
+  border: 1px solid #dce3eb;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.ai-catalog-items,
+.ai-parameters {
+  display: grid;
+  gap: 8px;
+}
+
+.ai-catalog-items button {
+  text-align: left;
+  width: 100%;
+}
+
+.ai-node {
+  width: 180px;
+  border: 1px solid #97a9c2;
+  border-radius: 6px;
+  background: white;
+  box-shadow: 0 2px 4px #152e5418;
+  font-size: 12px;
+}
+
+.ai-node > strong {
+  display: block;
+  padding: 8px;
+  color: #fff;
+  border-radius: 5px 5px 0 0;
+  background: #284a75;
+}
+
+.ai-node-error {
+  border: 2px solid #c93735;
+}
+
+.react-flow__node.selected .ai-node {
+  outline: 2px solid #1677ff;
+}
+
+.ai-node small {
+  display: block;
+  padding: 4px 8px;
+}
+
+.ai-ports {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.ai-ports > :last-child {
+  text-align: right;
+}
+
+.ai-port {
+  position: relative;
+  padding: 3px 7px;
+}
+
+.ai-port .react-flow__handle {
+  background: #275c9a;
+}
+
+@media (max-width: 800px) {
+  .ai-editor {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "extends": "@video/config/tsconfig",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "resolveJsonModule": true,
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": ["src", "scripts", "test", "prisma/**/*.ts", "prisma.config.ts"]
+}

@@ -1,0 +1,197 @@
+import { PermissionCode, permissionCodeSchema } from '@video/contracts';
+import type { PermissionCode as Permission } from '@video/contracts';
+import type { Prisma } from '@prisma/client';
+
+const permissions = permissionCodeSchema.options;
+function group(prefix: string) {
+  return permissions.filter((permission) => permission.startsWith(prefix + ':'));
+}
+
+export const demoRoles = [
+  { code: 'admin', name: '系统管理员', permissions },
+  {
+    code: 'producer',
+    name: '制片人',
+    permissions: [
+      ...group('project'),
+      ...group('asset'),
+      ...group('version'),
+      ...group('comment'),
+      ...group('bin'),
+      'stage:advance',
+      'approval:read',
+      'approval:submit',
+      'ai_workflow:read',
+      'ai_workflow:edit',
+      'ai_job:read',
+      'ai_job:create',
+      'ai_job:cancel',
+      'ai_job:retry',
+      'ai_model:read',
+    ],
+  },
+  {
+    code: 'editor',
+    name: '剪辑师',
+    permissions: [
+      'asset:read',
+      'asset:upload',
+      'project:read',
+      ...group('bin'),
+      'version:read',
+      'version:edit',
+      'version:export',
+      'comment:read',
+      'comment:reply',
+      'ai_workflow:read',
+      'ai_workflow:edit',
+      'ai_job:read',
+      'ai_job:create',
+      'ai_job:cancel',
+      'ai_job:retry',
+    ],
+  },
+  {
+    code: 'colorist',
+    name: '调色师',
+    permissions: [
+      'project:read',
+      'version:read',
+      'asset:read',
+      'grade:write',
+      'grade:preview',
+      'ai_workflow:read',
+      'ai_job:read',
+    ],
+  },
+  {
+    code: 'reviewer',
+    name: '审片人',
+    permissions: [
+      'project:read',
+      'version:read',
+      'comment:read',
+      'comment:create',
+      'comment:resolve',
+      'ai_workflow:read',
+      'ai_job:read',
+    ],
+  },
+  {
+    code: 'department_lead',
+    name: '部门主管',
+    permissions: [
+      'project:read',
+      'asset:read',
+      'approval:read',
+      'approval:approve',
+      'approval:return',
+      'ai_workflow:read',
+      'ai_job:read',
+    ],
+  },
+  {
+    code: 'legal',
+    name: '法务合规',
+    permissions: [
+      'approval:read',
+      'approval:approve',
+      'approval:return',
+      'asset:read',
+      'asset:review_license',
+      'ai_workflow:read',
+      'ai_model:read',
+      'ai_job:read',
+    ],
+  },
+  {
+    code: 'publisher',
+    name: '发布负责人',
+    permissions: [
+      ...group('publish'),
+      ...group('platform_account'),
+      ...group('master'),
+      'version:read',
+      'approval:read',
+      'approval:approve',
+      'approval:return',
+      'ai_workflow:read',
+      'ai_model:read',
+      'ai_provider:read',
+    ],
+  },
+  { code: 'viewer', name: '只读访客', permissions: ['project:read', 'version:read', 'asset:read'] },
+] as const satisfies readonly { code: string; name: string; permissions: readonly Permission[] }[];
+
+export const seededPermissionRows = Object.values(PermissionCode).map((code) => ({ code }));
+
+const baseMaster = {
+  kind: 'MASTER',
+  fps: 25,
+  videoCodec: 'h264',
+  audioCodec: 'aac',
+  audioBitrate: 320,
+  audioChannels: 2,
+  sampleRate: 48000,
+  container: 'mp4',
+  colorSpace: 'bt709',
+  bitDepth: 8,
+  audioLoudness: -23,
+  builtin: true,
+} as const;
+
+export const masterSpecs = [
+  {
+    ...baseMaster,
+    code: 'MASTER_4K_H',
+    displayName: '4K 横版母版',
+    aspectRatio: '16:9',
+    width: 3840,
+    height: 2160,
+    videoBitrate: 45000,
+    audioCodec: 'pcm',
+    audioBitrate: 6912,
+    audioChannels: 6,
+    audioBitDepth: 24,
+    container: 'mov',
+    colorSpace: 'bt2020',
+    bitDepth: 10,
+  },
+  {
+    ...baseMaster,
+    code: 'MASTER_1080_H',
+    displayName: '1080p 横版母版',
+    aspectRatio: '16:9',
+    width: 1920,
+    height: 1080,
+    videoBitrate: 16000,
+  },
+  {
+    ...baseMaster,
+    code: 'MASTER_1080_V',
+    displayName: '1080p 竖版母版',
+    aspectRatio: '9:16',
+    width: 1080,
+    height: 1920,
+    videoBitrate: 16000,
+  },
+  {
+    ...baseMaster,
+    code: 'MASTER_1080_S',
+    displayName: '1080p 方版母版',
+    aspectRatio: '1:1',
+    width: 1080,
+    height: 1080,
+    videoBitrate: 14000,
+  },
+  {
+    ...baseMaster,
+    code: 'MASTER_720_H',
+    displayName: '720p 横版母版',
+    aspectRatio: '16:9',
+    width: 1280,
+    height: 720,
+    videoBitrate: 6000,
+    audioBitrate: 192,
+  },
+] as const satisfies readonly Prisma.MasterSpecCreateManyInput[];

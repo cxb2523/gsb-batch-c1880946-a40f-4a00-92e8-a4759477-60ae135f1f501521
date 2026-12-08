@@ -1,0 +1,221 @@
+enum AIEngineKind {
+  LOCAL_COMFY
+  VENDOR_API
+}
+
+enum AIEngineState {
+  ONLINE
+  DEGRADED
+  OFFLINE
+  DISABLED
+}
+
+enum AIJobState {
+  QUEUED
+  SUBMITTED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELED
+}
+
+enum AIJobPriority {
+  LOW
+  NORMAL
+  HIGH
+}
+
+enum AIMediaKind {
+  VIDEO
+  IMAGE
+  AUDIO
+  FILE
+}
+
+enum AIWorkflowVisibility {
+  PUBLIC
+  DEPARTMENT
+  PRIVATE
+}
+
+model AIProvider {
+  id           String        @id @default(uuid()) @db.Uuid
+  name         String        @db.VarChar(64)
+  kind         AIEngineKind
+  engineId     String        @unique @map("engine_id") @db.VarChar(64)
+  baseUrl      String        @map("base_url") @db.VarChar(512)
+  /// Encrypted provider credentials. Never selected by public DTOs.
+  credentials  String?       @db.Text
+  capabilities Json?
+  state        AIEngineState @default(OFFLINE)
+  lastProbedAt DateTime?     @map("last_probed_at") @db.Timestamptz(3)
+  lastError    String?       @map("last_error") @db.Text
+  gpuInfo      Json?         @map("gpu_info")
+  enabled      Boolean       @default(true)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt    DateTime?     @map("deleted_at") @db.Timestamptz(3)
+
+  models  AIModel[]
+  workers AIWorker[]
+  jobs    AIGenerationJob[]
+
+  @@index([kind, state, deletedAt], map: "idx_ai_providers_kind_state_deleted_at")
+  @@map("ai_providers")
+}
+
+model AIModel {
+  id            String    @id @default(uuid()) @db.Uuid
+  name          String    @db.VarChar(128)
+  category      String    @db.VarChar(32)
+  filename      String?   @db.VarChar(255)
+  vendorModelId String?   @map("vendor_model_id") @db.VarChar(128)
+  source        String    @db.VarChar(64)
+  license       String?   @db.VarChar(128)
+  licenseUrl    String?   @map("license_url") @db.VarChar(512)
+  sizeBytes     BigInt?   @map("size_bytes")
+  commercialUse Boolean   @default(false) @map("commercial_use")
+  providerId    String?   @map("provider_id") @db.Uuid
+  enabled       Boolean   @default(true)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  provider AIProvider? @relation(fields: [providerId], references: [id], onDelete: Restrict)
+
+  @@index([category, deletedAt], map: "idx_ai_models_category_deleted_at")
+  @@index([providerId, deletedAt], map: "idx_ai_models_provider_id_deleted_at")
+  @@map("ai_models")
+}
+
+model AIWorkflow {
+  id             String               @id @default(uuid()) @db.Uuid
+  name           String               @db.VarChar(128)
+  description    String?              @db.Text
+  kind           AIEngineKind
+  graphJson      Json                 @map("graph_json")
+  version        Int                  @default(1)
+  paramsTemplate Json?                @map("params_template")
+  outputKind     AIMediaKind          @default(VIDEO) @map("output_kind")
+  tags           String[]             @default([])
+  visibility     AIWorkflowVisibility @default(DEPARTMENT)
+  departmentId   String?              @map("department_id") @db.Uuid
+  createdById    String               @map("created_by_id") @db.Uuid
+  isBuiltin      Boolean              @default(false) @map("is_builtin")
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt      DateTime?            @map("deleted_at") @db.Timestamptz(3)
+
+  department Department?          @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  createdBy  User                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  revisions  AIWorkflowRevision[]
+  jobs       AIGenerationJob[]
+
+  @@index([kind, visibility, deletedAt], map: "idx_ai_workflows_kind_visibility_deleted_at")
+  @@index([departmentId, deletedAt], map: "idx_ai_workflows_department_id_deleted_at")
+  @@index([createdById, deletedAt], map: "idx_ai_workflows_created_by_id_deleted_at")
+  @@index([tags], type: Gin, map: "idx_ai_workflows_tags")
+  @@map("ai_workflows")
+}
+
+model AIWorkflowRevision {
+  id             String   @id @default(uuid()) @db.Uuid
+  workflowId     String   @map("workflow_id") @db.Uuid
+  version        Int
+  graphJson      Json     @map("graph_json")
+  paramsTemplate Json?    @map("params_template")
+  note           String?  @db.VarChar(255)
+  createdById    String   @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  workflow  AIWorkflow        @relation(fields: [workflowId], references: [id], onDelete: Restrict)
+  createdBy User              @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  jobs      AIGenerationJob[]
+
+  @@unique([workflowId, version], map: "uq_ai_workflow_revisions_workflow_id_version")
+  @@index([createdById], map: "idx_ai_workflow_revisions_created_by_id")
+  @@map("ai_workflow_revisions")
+}
+
+model AIGenerationJob {
+  id              String        @id @default(uuid()) @db.Uuid
+  workflowId      String        @map("workflow_id") @db.Uuid
+  workflowVersion Int           @map("workflow_version")
+  kind            AIEngineKind
+  providerId      String?       @map("provider_id") @db.Uuid
+  externalId      String?       @map("external_id") @db.VarChar(128)
+  state           AIJobState    @default(QUEUED)
+  priority        AIJobPriority @default(NORMAL)
+  requestJson     Json          @map("request_json")
+  paramsJson      Json          @map("params_json")
+  progress        Int           @default(0)
+  attempt         Int           @default(0)
+  errorMessage    String?       @map("error_message") @db.Text
+  cancelRequested Boolean       @default(false) @map("cancel_requested")
+  workerId        String?       @map("worker_id") @db.Uuid
+  queuedAt        DateTime      @default(now()) @map("queued_at") @db.Timestamptz(3)
+  startedAt       DateTime?     @map("started_at") @db.Timestamptz(3)
+  finishedAt      DateTime?     @map("finished_at") @db.Timestamptz(3)
+  createdById     String        @map("created_by_id") @db.Uuid
+  departmentId    String        @map("department_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  workflow   AIWorkflow           @relation(fields: [workflowId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  revision   AIWorkflowRevision   @relation(fields: [workflowId, workflowVersion], references: [workflowId, version], onDelete: Restrict, onUpdate: Restrict)
+  provider   AIProvider?          @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  worker     AIWorker?            @relation(fields: [workerId], references: [id], onDelete: Restrict)
+  createdBy  User                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  department Department           @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  outputs    AIGenerationOutput[]
+  assets     Asset[]
+
+  @@index([workflowId, workflowVersion], map: "idx_ai_generation_jobs_workflow_id_version")
+  @@index([state, priority(sort: Desc), queuedAt], map: "idx_ai_generation_jobs_state_priority_queued_at")
+  @@index([providerId, state], map: "idx_ai_generation_jobs_provider_id_state")
+  @@index([createdById, state, queuedAt], map: "idx_ai_generation_jobs_creator_state_queued_at")
+  @@index([departmentId, queuedAt], map: "idx_ai_generation_jobs_department_id_queued_at")
+  @@index([workerId], map: "idx_ai_generation_jobs_worker_id")
+  @@map("ai_generation_jobs")
+}
+
+model AIGenerationOutput {
+  id         String      @id @default(uuid()) @db.Uuid
+  jobId      String      @map("job_id") @db.Uuid
+  mediaKind  AIMediaKind @map("media_kind")
+  sourceRef  Json        @map("source_ref")
+  assetId    String?     @map("asset_id") @db.Uuid
+  ingested   Boolean     @default(false)
+  ingestedAt DateTime?   @map("ingested_at") @db.Timestamptz(3)
+  filename   String      @db.VarChar(255)
+  sizeBytes  BigInt?     @map("size_bytes")
+  provenance Json
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  job   AIGenerationJob @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  asset Asset?          @relation(fields: [assetId, jobId], references: [id, generatedByJobId], onDelete: Restrict, onUpdate: Restrict, map: "fk_ai_generation_outputs_asset_job")
+
+  @@unique([assetId, jobId], map: "uq_ai_generation_outputs_asset_job")
+  @@index([jobId, ingested], map: "idx_ai_generation_outputs_job_id_ingested")
+  @@map("ai_generation_outputs")
+}
+
+model AIWorker {
+  id          String        @id @default(uuid()) @db.Uuid
+  name        String        @db.VarChar(64)
+  providerId  String        @map("provider_id") @db.Uuid
+  concurrency Int           @default(1)
+  runningJobs Int           @default(0) @map("running_jobs")
+  state       AIEngineState @default(OFFLINE)
+  gpuInfo     Json?         @map("gpu_info")
+  lastSeenAt  DateTime?     @map("last_seen_at") @db.Timestamptz(3)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  provider AIProvider        @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  jobs     AIGenerationJob[]
+
+  @@index([providerId, state], map: "idx_ai_workers_provider_id_state")
+  @@map("ai_workers")
+}

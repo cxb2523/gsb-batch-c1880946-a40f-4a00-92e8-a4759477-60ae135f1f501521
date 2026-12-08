@@ -1,0 +1,69 @@
+[
+  {
+    "name": "empty curve uses fallback",
+    "points": [],
+    "fallback": 1.25,
+    "samples": [
+      { "timeMs": 0, "expected": 1.25 },
+      { "timeMs": 500, "expected": 1.25 }
+    ]
+  },
+  {
+    "name": "one point, with a negative value",
+    "points": [{ "tMs": 500, "v": -7.25 }],
+    "fallback": 0,
+    "samples": [
+      { "timeMs": 0, "expected": -7.25 },
+      { "timeMs": 500, "expected": -7.25 },
+      { "timeMs": 1000, "expected": -7.25 }
+    ]
+  },
+  {
+    "name": "linear segment, before and after the endpoints",
+    "points": [
+      { "tMs": 200, "v": -20 },
+      { "tMs": 800, "v": 40 }
+    ],
+    "fallback": 0,
+    "samples": [
+      { "timeMs": 0, "expected": -20 },
+      { "timeMs": 200, "expected": -20 },
+      { "timeMs": 350, "expected": -5 },
+      { "timeMs": 500, "expected": 10 },
+      { "timeMs": 800, "expected": 40 },
+      { "timeMs": 1000, "expected": 40 }
+    ]
+  },
+  {
+    "name": "smoothstep camera motion",
+    "points": [
+      { "tMs": 100, "v": 20, "easing": "ease" },
+      { "tMs": 900, "v": 180 }
+    ],
+    "fallback": 0,
+    "samples": [
+      { "timeMs": 0, "expected": 20 },
+      { "timeMs": 300, "expected": 45 },
+      { "timeMs": 500, "expected": 100 },
+      { "timeMs": 700, "expected": 155 },
+      { "timeMs": 900, "expected": 180 }
+    ]
+  },
+  {
+    "name": "hold to the exact volume keyframe, then linear",
+    "points": [
+      { "tMs": 100, "v": 0.2, "easing": "hold" },
+      { "tMs": 450, "v": 0.8, "easing": "linear" },
+      { "tMs": 950, "v": 0.3 }
+    ],
+    "fallback": 1,
+    "samples": [
+      { "timeMs": 100, "expected": 0.2 },
+      { "timeMs": 400, "expected": 0.2 },
+      { "timeMs": 450, "expected": 0.8 },
+      { "timeMs": 600, "expected": 0.65 },
+      { "timeMs": 950, "expected": 0.3 },
+      { "timeMs": 1000, "expected": 0.3 }
+    ]
+  }
+]
