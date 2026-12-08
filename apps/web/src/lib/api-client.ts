@@ -174,6 +174,16 @@ export async function getJob(jobId: string) {
   return apiFetch<JobRecord>(`/jobs/${jobId}`);
 }
 
+/** Cancel a running job — stops in-flight processing, keeps partial clips. */
+export async function cancelJob(jobId: string) {
+  return apiFetch<JobRecord>(`/jobs/${jobId}/cancel`, { method: "POST" });
+}
+
+/** Re-enqueue a failed/cancelled job, resuming from cached artifacts. */
+export async function retryJob(jobId: string) {
+  return apiFetch<JobRecord>(`/jobs/${jobId}/retry`, { method: "POST" });
+}
+
 export async function getClips() {
   return apiFetch<ClipItem[]>("/clips");
 }

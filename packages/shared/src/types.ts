@@ -66,7 +66,8 @@ export type JobStatus =
   | "detecting"
   | "rendering"
   | "complete"
-  | "failed";
+  | "failed"
+  | "cancelled";
 
 export interface Moment {
   start: number;
@@ -88,6 +89,8 @@ export interface JobRecord {
   status: JobStatus;
   source_key: string;
   source_filename: string;
+  // SHA-256 of the source bytes — the dedup key (one active job per source).
+  source_hash: string;
   clip_count: number;
   aspect: string;
   created_at: string;

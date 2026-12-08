@@ -10,6 +10,7 @@ JobStatus = Literal[
     "rendering",
     "complete",
     "failed",
+    "cancelled",
 ]
 
 
@@ -35,6 +36,9 @@ class JobRecord(BaseModel):
     status: JobStatus
     source_key: str
     source_filename: str
+    # SHA-256 of the source bytes — the dedup key that guarantees one active
+    # pipeline per source video. Empty for records created before dedup existed.
+    source_hash: str = ""
     clip_count: int
     aspect: str
     created_at: datetime

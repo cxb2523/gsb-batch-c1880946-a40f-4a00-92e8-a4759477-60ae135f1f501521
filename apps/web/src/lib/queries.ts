@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError,
+  cancelJob,
   deleteFile,
   getClips,
   getClipsStats,
@@ -11,6 +12,7 @@ import {
   getJob,
   getPreviewUrl,
   getUploadActivity,
+  retryJob,
   startJob,
 } from "@/lib/api-client";
 import type {
@@ -104,6 +106,7 @@ export function useClipsStats() {
 const TERMINAL_JOB_STATUSES: ReadonlySet<JobRecord["status"]> = new Set([
   "complete",
   "failed",
+  "cancelled",
 ]);
 
 /**
@@ -140,6 +143,32 @@ export function useStartJob() {
   >({
     mutationFn: ({ file, clipCount, aspect, onProgress }) =>
       startJob(file, { clipCount, aspect }, onProgress),
+    onSuccess: (job) => {
+      qc.invalidateQueries({ queryKey: qk.job(job.id) });
+      qc.invalidateQueries({ queryKey: qk.clips() });
+      qc.invalidateQueries({ queryKey: qk.clipsStats() });
+    },
+  });
+}
+
+/** Cancel a running job. The cancelled record keeps any partial clips. */
+export function useCancelJob() {
+  const qc = useQueryClient();
+  return useMutation<JobRecord, ApiError, string>({
+    mutationFn: (jobId) => cancelJob(jobId),
+    onSuccess: (job) => {
+      qc.invalidateQueries({ queryKey: qk.job(job.id) });
+      qc.invalidateQueries({ queryKey: qk.clips() });
+      qc.invalidateQueries({ queryKey: qk.clipsStats() });
+    },
+  });
+}
+
+/** Retry a failed/cancelled job — resumes from cached transcript/moments. */
+export function useRetryJob() {
+  const qc = useQueryClient();
+  return useMutation<JobRecord, ApiError, string>({
+    mutationFn: (jobId) => retryJob(jobId),
     onSuccess: (job) => {
       qc.invalidateQueries({ queryKey: qk.job(job.id) });
       qc.invalidateQueries({ queryKey: qk.clips() });

@@ -9,6 +9,7 @@ remote provider client — the layering rule keeps that out of service/runtime.
 """
 
 import logging
+import threading
 
 from app.config import settings
 
@@ -18,6 +19,26 @@ logger = logging.getLogger(__name__)
 # A transcript segment: a contiguous span of speech with timestamps. `words`
 # is optional fine-grained word timing used to tighten clip boundaries.
 TranscriptSegment = dict  # {"start": float, "end": float, "text": str}
+
+# Whisper models are hundreds of MB — load once per model name and reuse
+# across jobs, so processing N videos in a row doesn't load (and pile up)
+# N model instances. Guarded by a lock: jobs run on background threads.
+_models: dict[str, object] = {}
+_models_lock = threading.Lock()
+
+
+def _get_local_model(model_name: str):
+    with _models_lock:
+        model = _models.get(model_name)
+        if model is None:
+            # Imported lazily: faster-whisper is a large dependency and not
+            # needed until a transcription actually runs.
+            from faster_whisper import WhisperModel
+
+            # CPU + int8 keeps the demo runnable on a laptop with no GPU.
+            model = WhisperModel(model_name, device="cpu", compute_type="int8")
+            _models[model_name] = model
+    return model
 
 
 def transcribe_audio(audio_path: str) -> list[TranscriptSegment]:
@@ -34,13 +55,8 @@ def transcribe_audio(audio_path: str) -> list[TranscriptSegment]:
 
 
 def _transcribe_local(audio_path: str) -> list[TranscriptSegment]:
-    # Imported lazily: faster-whisper is a large dependency and not needed
-    # until a transcription actually runs.
-    from faster_whisper import WhisperModel
-
     logger.info("Transcribing locally with whisper model=%s", settings.whisper_model)
-    # CPU + int8 keeps the demo runnable on a laptop with no GPU.
-    model = WhisperModel(settings.whisper_model, device="cpu", compute_type="int8")
+    model = _get_local_model(settings.whisper_model)
     segments, _info = model.transcribe(audio_path, vad_filter=True)
     out: list[TranscriptSegment] = []
     for seg in segments:
@@ -60,9 +76,7 @@ def _transcribe_openai(audio_path: str) -> list[TranscriptSegment]:
     import openai
 
     if not settings.openai_api_key:
-        raise RuntimeError(
-            "TRANSCRIPTION_BACKEND=openai requires OPENAI_API_KEY to be set."
-        )
+        raise RuntimeError("TRANSCRIPTION_BACKEND=openai requires OPENAI_API_KEY to be set.")
     client = openai.OpenAI(api_key=settings.openai_api_key)
     logger.info("Transcribing via OpenAI Whisper API")
     with open(audio_path, "rb") as f:

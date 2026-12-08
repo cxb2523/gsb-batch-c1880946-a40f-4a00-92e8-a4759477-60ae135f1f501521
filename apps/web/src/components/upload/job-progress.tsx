@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { CheckCircle2, Clapperboard, Loader2, XCircle } from "lucide-react";
+import { CheckCircle2, Clapperboard, Loader2, RotateCcw, XCircle } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { useJob } from "@/lib/queries";
+import { useCancelJob, useJob, useRetryJob } from "@/lib/queries";
 import type { JobStatus } from "@ai-shorts-generator/shared";
 
 // Human-readable label per pipeline stage. Matches the backend JobStatus
@@ -17,6 +17,7 @@ const STAGE_LABELS: Record<JobStatus, string> = {
   rendering: "Rendering vertical clips",
   complete: "Done",
   failed: "Failed",
+  cancelled: "Cancelled",
 };
 
 interface JobProgressProps {
@@ -25,6 +26,8 @@ interface JobProgressProps {
 
 export function JobProgress({ jobId }: JobProgressProps) {
   const { data: job, error } = useJob(jobId);
+  const cancelJob = useCancelJob();
+  const retryJob = useRetryJob();
 
   if (error) {
     return (
@@ -49,6 +52,8 @@ export function JobProgress({ jobId }: JobProgressProps) {
 
   const isComplete = job.status === "complete";
   const isFailed = job.status === "failed";
+  const isCancelled = job.status === "cancelled";
+  const isActive = !isComplete && !isFailed && !isCancelled;
 
   return (
     <div className="space-y-3 rounded-md border border-border bg-card p-4 animate-fade-in-up">
@@ -56,7 +61,7 @@ export function JobProgress({ jobId }: JobProgressProps) {
         <div className="flex items-center gap-2 text-sm font-medium">
           {isComplete ? (
             <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
-          ) : isFailed ? (
+          ) : isFailed || isCancelled ? (
             <XCircle className="h-4 w-4 text-destructive" />
           ) : (
             <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -80,6 +85,32 @@ export function JobProgress({ jobId }: JobProgressProps) {
             <Clapperboard className="h-3.5 w-3.5" />
             View {job.clips.length} {job.clips.length === 1 ? "clip" : "clips"}
           </Link>
+        </Button>
+      )}
+
+      {isActive && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8"
+          disabled={cancelJob.isPending}
+          onClick={() => cancelJob.mutate(job.id)}
+        >
+          <XCircle className="h-3.5 w-3.5" />
+          Cancel
+        </Button>
+      )}
+
+      {(isFailed || isCancelled) && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8"
+          disabled={retryJob.isPending}
+          onClick={() => retryJob.mutate(job.id)}
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Retry
         </Button>
       )}
     </div>

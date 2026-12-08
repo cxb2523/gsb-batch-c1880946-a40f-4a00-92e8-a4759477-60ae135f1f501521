@@ -120,9 +120,14 @@ def test_supports_filter_false_on_probe_failure(monkeypatch):
 def test_run_raises_on_nonzero_exit(monkeypatch):
     class _Proc:
         returncode = 1
-        stderr = "boom\nffmpeg error tail"
 
-    monkeypatch.setattr(render.subprocess, "run", lambda *a, **k: _Proc())
+        def communicate(self):
+            return "", "boom\nffmpeg error tail"
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(render.subprocess, "Popen", lambda *a, **k: _Proc())
     try:
         render._run(["ffmpeg", "-y"])
     except RuntimeError as e:

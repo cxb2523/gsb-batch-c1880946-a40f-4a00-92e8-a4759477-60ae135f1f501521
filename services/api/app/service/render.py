@@ -19,6 +19,8 @@ import subprocess
 from dataclasses import dataclass
 from functools import cache
 
+from app.service.job_control import CancelToken
+
 logger = logging.getLogger(__name__)
 
 # The filter the headline capability (burned-in captions) depends on. A
@@ -50,18 +52,15 @@ def _supports_filter(binary: str, name: str) -> bool:
     try:
         proc = subprocess.run(
             [binary, "-hide_banner", "-filters"],
-            capture_output=True, text=True,
+            capture_output=True,
+            text=True,
         )
     except OSError:
         return False
     if proc.returncode != 0:
         return False
     # `-filters` lines look like: " T.. subtitles  V->V  Render text ...".
-    return any(
-        line.split()[1:2] == [name]
-        for line in proc.stdout.splitlines()
-        if line.strip()
-    )
+    return any(line.split()[1:2] == [name] for line in proc.stdout.splitlines() if line.strip())
 
 
 def ffmpeg_bin() -> str:
@@ -78,7 +77,8 @@ def ffmpeg_bin() -> str:
         logger.warning(
             "system ffmpeg (%s) lacks the '%s' filter (no libass); using the "
             "bundled imageio-ffmpeg binary so captions render",
-            system, _REQUIRED_FILTER,
+            system,
+            _REQUIRED_FILTER,
         )
     return _bundled_ffmpeg()
 
@@ -104,8 +104,18 @@ class ClipSpec:
 def build_extract_audio_args(src_path: str, out_wav: str) -> list[str]:
     """ffmpeg args to extract a mono 16kHz wav (what whisper wants)."""
     return [
-        ffmpeg_bin(), "-y", "-i", src_path,
-        "-vn", "-ac", "1", "-ar", "16000", "-f", "wav", out_wav,
+        ffmpeg_bin(),
+        "-y",
+        "-i",
+        src_path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "wav",
+        out_wav,
     ]
 
 
@@ -132,12 +142,28 @@ def build_clip_args(src_path: str, spec: ClipSpec, aspect: str) -> list[str]:
     if spec.srt_path:
         vf += f",subtitles='{_escape_srt_path(spec.srt_path)}'"
     return [
-        ffmpeg_bin(), "-y",
-        "-ss", f"{spec.start:.2f}", "-i", src_path, "-t", f"{duration:.2f}",
-        "-vf", vf,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-        "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart",
+        ffmpeg_bin(),
+        "-y",
+        "-ss",
+        f"{spec.start:.2f}",
+        "-i",
+        src_path,
+        "-t",
+        f"{duration:.2f}",
+        "-vf",
+        vf,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "23",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
         spec.out_path,
     ]
 
@@ -151,9 +177,16 @@ def build_thumbnail_args(clip_path: str, out_jpg: str) -> list[str]:
     already at output dimensions — no reframing filter needed.
     """
     return [
-        ffmpeg_bin(), "-y",
-        "-ss", "0", "-i", clip_path,
-        "-frames:v", "1", "-q:v", "3",
+        ffmpeg_bin(),
+        "-y",
+        "-ss",
+        "0",
+        "-i",
+        clip_path,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
         out_jpg,
     ]
 
@@ -181,24 +214,41 @@ def build_srt(caption_lines: list[str], duration: float) -> str:
     return "\n".join(cues)
 
 
-def _run(args: list[str]) -> None:
+def _run(args: list[str], token: CancelToken | None = None) -> None:
+    """Run one ffmpeg/ffprobe command, cancellably.
+
+    With a `token`, the process handle is registered so `token.cancel()`
+    terminates the in-flight ffmpeg instead of letting it run to completion;
+    once the process exits we raise JobCancelled so the pipeline unwinds.
+    """
     logger.info("ffmpeg: %s", " ".join(args[:6]) + " ...")
-    proc = subprocess.run(args, capture_output=True, text=True)
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if token is not None:
+        token.register(proc)
+    try:
+        _stdout, stderr = proc.communicate()
+    finally:
+        if token is not None:
+            token.unregister(proc)
+    if token is not None:
+        token.throw_if_cancelled()
     if proc.returncode != 0:
-        tail = proc.stderr.strip().splitlines()[-5:]
+        tail = (stderr or "").strip().splitlines()[-5:]
         raise RuntimeError("ffmpeg failed:\n" + "\n".join(tail))
 
 
-def extract_audio(src_path: str, out_wav: str) -> None:
-    _run(build_extract_audio_args(src_path, out_wav))
+def extract_audio(src_path: str, out_wav: str, token: CancelToken | None = None) -> None:
+    _run(build_extract_audio_args(src_path, out_wav), token)
 
 
-def render_clip(src_path: str, spec: ClipSpec, aspect: str) -> None:
-    _run(build_clip_args(src_path, spec, aspect))
+def render_clip(
+    src_path: str, spec: ClipSpec, aspect: str, token: CancelToken | None = None
+) -> None:
+    _run(build_clip_args(src_path, spec, aspect), token)
 
 
-def extract_thumbnail(clip_path: str, out_jpg: str) -> None:
-    _run(build_thumbnail_args(clip_path, out_jpg))
+def extract_thumbnail(clip_path: str, out_jpg: str, token: CancelToken | None = None) -> None:
+    _run(build_thumbnail_args(clip_path, out_jpg), token)
 
 
 def probe_duration(src_path: str) -> float | None:
@@ -207,8 +257,13 @@ def probe_duration(src_path: str) -> float | None:
     if not probe:
         return None
     args = [
-        probe, "-v", "quiet", "-print_format", "json",
-        "-show_format", src_path,
+        probe,
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        src_path,
     ]
     proc = subprocess.run(args, capture_output=True, text=True)
     if proc.returncode != 0:

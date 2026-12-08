@@ -4,6 +4,15 @@ B2 is the sole datastore: every job's status lives as jobs/<id>.json. The UI
 polls GET /jobs/{id}. Steps: download source -> extract audio -> transcribe
 (repo) -> detect moments (repo, Genblaze/OpenAI) -> render clips (render) ->
 upload clips + captions, persisting status after each transition.
+
+Lifecycle guarantees (request-side operations live in job_lifecycle.py):
+- One active pipeline per source video (dedup by content SHA-256).
+- Cancel/failure stop in-flight ffmpeg work and always clean the temp dir.
+- Partial results stay consistent: clips are appended to the job record as
+  they are uploaded, so the record never claims less (or more) than B2 holds.
+- Retry resumes from cached transcript/moments/already-uploaded clips
+  instead of re-running the whole pipeline.
+- Progress is monotonic within a run (clamped in `_set`).
 """
 
 import logging
@@ -21,7 +30,8 @@ from app.repo import (
     transcribe_audio,
     upload_path,
 )
-from app.service import render
+from app.service import job_control, render
+from app.service.job_control import JobCancelled
 from app.types import ClipResult, JobRecord, Moment
 
 logger = logging.getLogger(__name__)
@@ -35,9 +45,23 @@ JOBS_PREFIX = "jobs/"
 TRANSCRIPTS_PREFIX = "transcripts/"
 MOMENTS_PREFIX = "moments/"
 
+# Statuses in which a job still owns its source's single active pipeline.
+ACTIVE_STATUSES = frozenset({"queued", "transcribing", "detecting", "rendering"})
+# Only these can be retried — a running job must be cancelled first, and a
+# completed one has nothing to resume.
+RETRYABLE_STATUSES = frozenset({"failed", "cancelled"})
+
 
 def _job_key(job_id: str) -> str:
     return f"{JOBS_PREFIX}{job_id}.json"
+
+
+def _transcript_key(job_id: str) -> str:
+    return f"{TRANSCRIPTS_PREFIX}{job_id}.json"
+
+
+def _moments_key(job_id: str) -> str:
+    return f"{MOMENTS_PREFIX}{job_id}.json"
 
 
 def _now() -> datetime:
@@ -59,6 +83,7 @@ def create_job(
     source_filename: str,
     clip_count: int | None = None,
     aspect: str | None = None,
+    source_hash: str = "",
 ) -> JobRecord:
     now = _now()
     job = JobRecord(
@@ -66,6 +91,7 @@ def create_job(
         status="queued",
         source_key=source_key,
         source_filename=source_filename,
+        source_hash=source_hash,
         clip_count=clip_count or settings.clips_per_video,
         aspect=aspect or settings.clip_aspect,
         created_at=now,
@@ -76,12 +102,23 @@ def create_job(
     return job
 
 
-def _set(job: JobRecord, status, progress: int, message: str) -> None:
+def _set(
+    job: JobRecord,
+    status,
+    progress: int,
+    message: str,
+    token: job_control.CancelToken | None = None,
+) -> None:
+    """Persist a stage transition. Progress never decreases within a run, and
+    a pending cancel aborts the save of any non-terminal status so a stale
+    worker can't overwrite the `cancelled` record."""
+    if token is not None and status in ACTIVE_STATUSES:
+        token.throw_if_cancelled()
     job.status = status
-    job.progress = progress
+    job.progress = max(job.progress, min(100, progress))
     job.message = message
     _save(job)
-    logger.info("job %s -> %s (%d%%) %s", job.id, status, progress, message)
+    logger.info("job %s -> %s (%d%%) %s", job.id, status, job.progress, message)
 
 
 def run_job(job_id: str) -> None:
@@ -91,46 +128,73 @@ def run_job(job_id: str) -> None:
         logger.error("run_job: job %s not found", job_id)
         return
 
+    token = job_control.token_for(job_id)
     workdir = tempfile.mkdtemp(prefix=f"shorts-{job_id}-")
     try:
+        token.throw_if_cancelled()
         src_path = os.path.join(workdir, job.source_filename or "source.mp4")
-        _set(job, "transcribing", 10, "Downloading source from B2")
+        _set(job, "transcribing", 10, "Downloading source from B2", token)
         download_file(job.source_key, src_path)
+        token.throw_if_cancelled()
 
-        wav_path = os.path.join(workdir, "audio.wav")
-        render.extract_audio(src_path, wav_path)
-        _set(job, "transcribing", 25, "Transcribing audio (Whisper)")
-        segments = transcribe_audio(wav_path)
-        put_json(f"{TRANSCRIPTS_PREFIX}{job_id}.json", {"segments": segments})
+        segments = _cached_segments(job_id)
+        if segments is None:
+            wav_path = os.path.join(workdir, "audio.wav")
+            render.extract_audio(src_path, wav_path, token=token)
+            _set(job, "transcribing", 25, "Transcribing audio (Whisper)", token)
+            segments = transcribe_audio(wav_path)
+            put_json(_transcript_key(job_id), {"segments": segments})
+        else:
+            _set(job, "transcribing", 25, "Reusing saved transcript", token)
         if not segments:
             raise RuntimeError(
                 "No speech detected in this video — there's nothing to turn into "
                 "shorts. Check that it has a spoken audio track in the expected "
                 "language (the default transcription model is base.en / English)."
             )
+        token.throw_if_cancelled()
 
-        _set(job, "detecting", 50, "Finding the best moments (AI)")
-        raw_moments = _detect_moments_with_retry(segments, job, src_path)
+        raw_moments = _cached_moments(job_id)
+        if raw_moments is None:
+            _set(job, "detecting", 50, "Finding the best moments (AI)", token)
+            raw_moments = _detect_moments_with_retry(segments, job, src_path)
+            put_json(_moments_key(job_id), {"moments": raw_moments})
+        else:
+            _set(job, "detecting", 50, "Reusing saved moment selection", token)
         job.moments = [Moment(**m) for m in raw_moments]
-        put_json(f"{MOMENTS_PREFIX}{job_id}.json", {"moments": raw_moments})
         _save(job)
+        token.throw_if_cancelled()
 
-        _set(job, "rendering", 65, f"Rendering {len(job.moments)} clips")
-        job.clips = _render_and_upload(job, src_path, workdir)
-        _save(job)
+        _set(job, "rendering", 65, f"Rendering {len(job.moments)} clips", token)
+        _render_and_upload(job, src_path, workdir, token)
 
         _set(job, "complete", 100, f"Done — {len(job.clips)} clips ready")
+    except JobCancelled:
+        logger.info("job %s cancelled", job_id)
+        job.error = None
+        _set(job, "cancelled", job.progress, "Cancelled — partial results kept")
     except Exception as exc:
         logger.exception("job %s failed", job_id)
         job.error = str(exc)
         _set(job, "failed", job.progress, f"Failed: {exc}")
     finally:
         _cleanup_dir(workdir)
+        job_control.release_token(job_id)
+        if job.source_hash:
+            job_control.release_hash(job.source_hash, job_id)
 
 
-def _detect_moments_with_retry(
-    segments: list[dict], job: JobRecord, src_path: str
-) -> list[dict]:
+def _cached_segments(job_id: str) -> list[dict] | None:
+    data = get_json(_transcript_key(job_id))
+    return data.get("segments") if data else None
+
+
+def _cached_moments(job_id: str) -> list[dict] | None:
+    data = get_json(_moments_key(job_id))
+    return data.get("moments") if data else None
+
+
+def _detect_moments_with_retry(segments: list[dict], job: JobRecord, src_path: str) -> list[dict]:
     """Pick moments, with one relaxed retry, and never return an empty list.
 
     The transcript has speech (the caller already guarded the empty case), so a
@@ -146,9 +210,7 @@ def _detect_moments_with_retry(
             "job %s: strict pass found no moments; retrying with relaxed brief",
             job.id,
         )
-        moments = detect_moments(
-            segments, job.clip_count, relaxed=True, max_end=duration
-        )
+        moments = detect_moments(segments, job.clip_count, relaxed=True, max_end=duration)
     if not moments:
         raise RuntimeError(
             "The AI found no clip-worthy moments in this video. Try a longer "
@@ -157,10 +219,19 @@ def _detect_moments_with_retry(
     return moments
 
 
-def _render_and_upload(job: JobRecord, src_path: str, workdir: str) -> list[ClipResult]:
-    clips: list[ClipResult] = []
+def _render_and_upload(
+    job: JobRecord, src_path: str, workdir: str, token: job_control.CancelToken
+) -> None:
+    """Render each moment and upload it, recording clips incrementally.
+
+    Each clip is appended to the job record right after its upload, so the
+    record and B2 stay in the same state even if a later clip fails or the
+    job is cancelled mid-render. A retry resumes at the first moment that
+    has no uploaded clip yet."""
     total = len(job.moments) or 1
-    for i, moment in enumerate(job.moments):
+    for i in range(len(job.clips), len(job.moments)):
+        token.throw_if_cancelled()
+        moment = job.moments[i]
         duration = moment.end - moment.start
         srt_path = None
         if moment.caption_lines:
@@ -173,6 +244,7 @@ def _render_and_upload(job: JobRecord, src_path: str, workdir: str) -> list[Clip
             src_path,
             render.ClipSpec(moment.start, moment.end, out_path, srt_path),
             job.aspect,
+            token=token,
         )
         clip_key = f"{CLIPS_PREFIX}{job.id}/clip_{i}.mp4"
         upload_path(out_path, clip_key, "video/mp4")
@@ -180,7 +252,7 @@ def _render_and_upload(job: JobRecord, src_path: str, workdir: str) -> list[Clip
         if srt_path:
             cap_key = f"{CAPTIONS_PREFIX}{job.id}/clip_{i}.srt"
             upload_path(srt_path, cap_key, "text/plain")
-        clips.append(
+        job.clips.append(
             ClipResult(
                 key=clip_key,
                 title=moment.title,
@@ -188,9 +260,8 @@ def _render_and_upload(job: JobRecord, src_path: str, workdir: str) -> list[Clip
                 size_bytes=os.path.getsize(out_path),
             )
         )
-        job.progress = 65 + int(30 * (i + 1) / total)
+        job.progress = max(job.progress, 65 + int(30 * (i + 1) / total))
         _save(job)
-    return clips
 
 
 def _make_thumbnail(job_id: str, i: int, clip_path: str, workdir: str) -> None:

@@ -23,7 +23,7 @@ def _get_python_files(directory: Path) -> list[Path]:
 def _get_imports(filepath: Path) -> list[str]:
     """Extract all import module names from a Python file."""
     try:
-        tree = ast.parse(filepath.read_text())
+        tree = ast.parse(filepath.read_text(encoding="utf-8"))
     except SyntaxError:
         return []
 
@@ -59,9 +59,7 @@ def test_no_backward_imports():
                 imported_layer = _layer_of_import(imp)
                 if imported_layer and imported_layer in FORBIDDEN_IMPORTS[layer]:
                     rel = pyfile.relative_to(APP_ROOT.parent)
-                    violations.append(
-                        f"{rel}: {layer}/ imports from {imported_layer}/ ({imp})"
-                    )
+                    violations.append(f"{rel}: {layer}/ imports from {imported_layer}/ ({imp})")
     assert violations == [], "Backward import violations:\n" + "\n".join(violations)
 
 
@@ -76,7 +74,12 @@ def test_boto3_only_in_repo():
             continue
         for pyfile in _get_python_files(layer_dir):
             for imp in _get_imports(pyfile):
-                if imp == "boto3" or imp.startswith("boto3.") or imp == "botocore" or imp.startswith("botocore."):
+                if (
+                    imp == "boto3"
+                    or imp.startswith("boto3.")
+                    or imp == "botocore"
+                    or imp.startswith("botocore.")
+                ):
                     rel = pyfile.relative_to(APP_ROOT.parent)
                     violations.append(f"{rel}: boto3/botocore imported outside repo/")
     assert violations == [], "boto3 boundary violations:\n" + "\n".join(violations)
@@ -86,7 +89,7 @@ def test_file_size_limits():
     """Verify no Python file exceeds 300 lines."""
     violations = []
     for pyfile in _get_python_files(APP_ROOT):
-        line_count = len(pyfile.read_text().splitlines())
+        line_count = len(pyfile.read_text(encoding="utf-8").splitlines())
         if line_count > 300:
             rel = pyfile.relative_to(APP_ROOT.parent)
             violations.append(f"{rel}: {line_count} lines (max 300)")

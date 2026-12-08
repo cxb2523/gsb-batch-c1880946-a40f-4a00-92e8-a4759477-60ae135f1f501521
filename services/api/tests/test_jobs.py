@@ -41,7 +41,7 @@ def test_run_job_happy_path(monkeypatch):
     job = jobs.create_job("sources/abc/v.mp4", "v.mp4", clip_count=1, aspect="9:16")
 
     monkeypatch.setattr(jobs, "download_file", lambda key, dest: None)
-    monkeypatch.setattr(jobs.render, "extract_audio", lambda src, wav: None)
+    monkeypatch.setattr(jobs.render, "extract_audio", lambda src, wav, token=None: None)
     monkeypatch.setattr(
         jobs, "transcribe_audio", lambda path: [{"start": 0, "end": 30, "text": "hi"}]
     )
@@ -53,15 +53,16 @@ def test_run_job_happy_path(monkeypatch):
             {"start": 1.0, "end": 21.0, "title": "Clip", "hook": "", "caption_lines": ["x"]}
         ],
     )
+
     # render_clip is the only step that would touch ffmpeg/disk — stub it to
     # create the expected output file so the real os.path.getsize works.
-    def _fake_render_clip(src, spec, aspect):
+    def _fake_render_clip(src, spec, aspect, token=None):
         with open(spec.out_path, "wb") as f:
             f.write(b"fake-mp4-bytes")
 
     monkeypatch.setattr(jobs.render, "render_clip", _fake_render_clip)
     # Poster extraction would also touch ffmpeg — stub it out.
-    monkeypatch.setattr(jobs.render, "extract_thumbnail", lambda clip, out: None)
+    monkeypatch.setattr(jobs.render, "extract_thumbnail", lambda clip, out, token=None: None)
     monkeypatch.setattr(jobs, "upload_path", lambda local, key, ct: None)
 
     jobs.run_job(job.id)
@@ -80,7 +81,7 @@ def test_thumbnail_failure_is_non_fatal(monkeypatch):
     job = jobs.create_job("sources/abc/v.mp4", "v.mp4", clip_count=1, aspect="9:16")
 
     monkeypatch.setattr(jobs, "download_file", lambda key, dest: None)
-    monkeypatch.setattr(jobs.render, "extract_audio", lambda src, wav: None)
+    monkeypatch.setattr(jobs.render, "extract_audio", lambda src, wav, token=None: None)
     monkeypatch.setattr(
         jobs, "transcribe_audio", lambda path: [{"start": 0, "end": 30, "text": "hi"}]
     )
@@ -93,7 +94,7 @@ def test_thumbnail_failure_is_non_fatal(monkeypatch):
         ],
     )
 
-    def _fake_render_clip(src, spec, aspect):
+    def _fake_render_clip(src, spec, aspect, token=None):
         with open(spec.out_path, "wb") as f:
             f.write(b"fake-mp4-bytes")
 
@@ -132,12 +133,12 @@ def _stub_pipeline_io(monkeypatch):
     """Stub the I/O steps (B2, ffmpeg, probe) so a run_job test can focus on the
     transcribe -> detect path. Each test sets transcribe_audio/detect_moments."""
     monkeypatch.setattr(jobs, "download_file", lambda key, dest: None)
-    monkeypatch.setattr(jobs.render, "extract_audio", lambda src, wav: None)
+    monkeypatch.setattr(jobs.render, "extract_audio", lambda src, wav, token=None: None)
     monkeypatch.setattr(jobs.render, "probe_duration", lambda src: None)
     monkeypatch.setattr(jobs, "upload_path", lambda local, key, ct: None)
-    monkeypatch.setattr(jobs.render, "extract_thumbnail", lambda clip, out: None)
+    monkeypatch.setattr(jobs.render, "extract_thumbnail", lambda clip, out, token=None: None)
 
-    def _fake_render_clip(src, spec, aspect):
+    def _fake_render_clip(src, spec, aspect, token=None):
         with open(spec.out_path, "wb") as f:
             f.write(b"fake-mp4-bytes")
 
@@ -200,9 +201,7 @@ def test_run_job_recovers_via_relaxed_retry(monkeypatch):
     def _detect(segs, n=None, *, relaxed=False, **kw):
         if not relaxed:
             return []
-        return [
-            {"start": 1.0, "end": 21.0, "title": "Clip", "hook": "", "caption_lines": ["x"]}
-        ]
+        return [{"start": 1.0, "end": 21.0, "title": "Clip", "hook": "", "caption_lines": ["x"]}]
 
     monkeypatch.setattr(jobs, "detect_moments", _detect)
 
@@ -225,9 +224,14 @@ def test_job_record_roundtrips_through_json():
 
     now = datetime.now(UTC)
     rec = JobRecord(
-        id="abc", status="complete", source_key="sources/x/v.mp4",
-        source_filename="v.mp4", clip_count=1, aspect="9:16",
-        created_at=now, updated_at=now,
+        id="abc",
+        status="complete",
+        source_key="sources/x/v.mp4",
+        source_filename="v.mp4",
+        clip_count=1,
+        aspect="9:16",
+        created_at=now,
+        updated_at=now,
     )
     dumped = rec.model_dump(mode="json")
     assert JobRecord.model_validate(dumped).id == "abc"
