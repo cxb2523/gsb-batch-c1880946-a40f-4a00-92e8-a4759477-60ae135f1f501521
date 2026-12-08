@@ -1,0 +1,8 @@
+# SlowedLab — https://slowedlab.app
+# Audio effects run client-side in the browser; /api/ only serves link import
+# and bug reports, neither of which should be indexed.
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://slowedlab.app/sitemap.xml
