@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 // Only mounted with ?audio-debug=1. Compare the app's AudioContext output
 // against HTML media playback without touching the user's audio or settings.

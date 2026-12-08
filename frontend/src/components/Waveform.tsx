@@ -5,6 +5,10 @@ interface Props {
   currentTime: number; // playback timeline seconds
   playbackRate: number;
   onSeek: (time: number) => void;
+  // Live drag preview: called on pointer down/move while captured. The parent
+  // moves the playhead/readout without restarting playback; `onSeek` commits
+  // once on pointer release.
+  onSeekPreview?: (time: number) => void;
   height?: number;
   // Optional id of a hint element describing how to operate the slider.
   describedById?: string;
@@ -41,7 +45,7 @@ function computePeaks(buffer: AudioBuffer, targetBars: number): number[] {
 // Panel the playhead sits at before the view starts scrolling.
 const TARGET_PLAYHEAD = 0.65;
 
-export default function Waveform({ buffer, currentTime, playbackRate, onSeek, height = 180, describedById, loading, getPosition }: Props) {
+export default function Waveform({ buffer, currentTime, playbackRate, onSeek, onSeekPreview, height = 180, describedById, loading, getPosition }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(1200);
@@ -242,11 +246,12 @@ export default function Waveform({ buffer, currentTime, playbackRate, onSeek, he
     return () => cancelAnimationFrame(frame);
   }, [draw, getPosition, buffer]);
 
-  // Seeking by click/drag
-  const handlePointer = useCallback(
-    (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (!buffer) return;
-      const rect = (e.target as HTMLCanvasElement).getBoundingClientRect();
+  // Map a pointer event to an output timeline time, accounting for the
+  // scrolled/zoomed waveform view. Pure geometry — used by preview + commit.
+  const timeAtPointer = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>): number | null => {
+      if (!buffer) return null;
+      const rect = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
       const x = e.clientX - rect.left;
       const rate = Math.max(0.0001, playbackRate);
       const total = buffer.duration / rate;
@@ -259,10 +264,54 @@ export default function Waveform({ buffer, currentTime, playbackRate, onSeek, he
         scaledW > w ? Math.max(0, Math.min(playheadPixel - w * TARGET_PLAYHEAD, scaledW - w)) : 0;
 
       const pct = Math.max(0, Math.min(1, (x + panOffset) / scaledW));
-      onSeek(pct * total);
+      return pct * total;
     },
-    [buffer, playbackRate, getPosition, onSeek]
+    [buffer, playbackRate, getPosition]
   );
+
+  // Last preview time of the current drag; the pointer-up commit uses the
+  // release coordinate directly, this only backs up edge cases.
+  const dragTimeRef = useRef<number | null>(null);
+
+  const handlePointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!buffer) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setHoverPreview(null);
+    const t = timeAtPointer(e);
+    if (t == null) return;
+    dragTimeRef.current = t;
+    // Preview immediately so the playhead tracks the press; commit happens on
+    // release (or immediately when the parent has no preview channel).
+    if (onSeekPreview) onSeekPreview(t);
+    else onSeek(t);
+  }, [buffer, timeAtPointer, onSeekPreview, onSeek]);
+
+  const handlePointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!buffer) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      const t = timeAtPointer(e);
+      if (t == null) return;
+      dragTimeRef.current = t;
+      onSeekPreview?.(t);
+      return;
+    }
+    // Hover preview only (no seek until click).
+    const preview = timeAtClientX(e.clientX);
+    setHoverPreview(preview);
+  }, [buffer, timeAtPointer, timeAtClientX, onSeekPreview]);
+
+  const handlePointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!buffer) return;
+    const t = timeAtPointer(e);
+    const commit = t ?? dragTimeRef.current;
+    dragTimeRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Capture already released.
+    }
+    if (commit != null) onSeek(commit);
+  }, [buffer, timeAtPointer, onSeek]);
 
   const totalDuration = buffer ? buffer.duration / Math.max(0.0001, playbackRate) : 0;
   const ariaTime = currentTime;
@@ -311,23 +360,13 @@ export default function Waveform({ buffer, currentTime, playbackRate, onSeek, he
           if (event.key === 'Home') { event.preventDefault(); onSeek(0); }
           if (event.key === 'End') { event.preventDefault(); onSeek(totalDuration); }
         }}
-        onPointerDown={(event) => {
-          event.currentTarget.setPointerCapture(event.pointerId);
-          setHoverPreview(null);
-          handlePointer(event);
-        }}
-        onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            handlePointer(e);
-            return;
-          }
-          // Hover preview only (no seek until click). Cheap: one state update
-          // per move, same mapping as the seek handler.
-          const preview = timeAtClientX(e.clientX);
-          setHoverPreview(preview);
-        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
         onPointerLeave={() => setHoverPreview(null)}
-        onPointerUp={(event) => event.currentTarget.releasePointerCapture(event.pointerId)}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={() => {
+          dragTimeRef.current = null;
+        }}
         style={{ display: 'block' }}
       />
     </div>

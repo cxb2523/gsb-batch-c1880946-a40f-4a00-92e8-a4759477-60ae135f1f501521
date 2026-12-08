@@ -19,7 +19,14 @@ import LinkImport from './components/LinkImport.tsx';
 import BugReportPanel from './components/BugReportPanel.tsx';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts.ts';
 import { useDialogFocus } from './hooks/useDialogFocus.ts';
-import { buildChain, updateChain, type ChainNodes, type EffectSettings } from './audioGraph';
+import { buildChain, updateChain, createReverbImpulse, type Chain, type ChainNodes, type EffectSettings } from './audioGraph';
+import {
+  PlaybackClock,
+  clamp,
+  exportFrameCount,
+  EXPORT_FADE_SECONDS,
+  yieldToMain,
+} from './timebase';
 
 // Extend window interface for bookmark functionality
 declare global {
@@ -88,6 +95,15 @@ interface CachedTrack {
 }
 
 const MAX_FILE_SIZE = 200 * 1024 * 1024; // 200MB limit
+
+// Thrown internally when an in-flight export is cancelled; not a user-facing
+// failure.
+class ExportCancelledError extends Error {
+  constructor() {
+    super('Export cancelled');
+    this.name = 'ExportCancelled';
+  }
+}
 // Verbose audio diagnostics only with ?audio-debug=1; shipping them on every
 // import/play spams the console of every real user.
 const DEBUG_AUDIO = new URLSearchParams(window.location.search).get('audio-debug') === '1';
@@ -190,6 +206,16 @@ function bufferPeak(buffer: AudioBuffer): number {
   return peak;
 }
 
+// Write the high-resolution machine-readable readout on the dock time span.
+// The visible mm:ss text is React-rendered at 10 Hz; these data attributes are
+// written every animation frame (and on discrete seeks/pauses) so probes and
+// assistive tooling can read sub-100ms position without a second clock.
+function writeDockReadout(el: HTMLSpanElement | null, current: number, total: number) {
+  if (!el) return;
+  el.dataset.timeCurrent = current.toFixed(3);
+  el.dataset.timeTotal = total.toFixed(3);
+}
+
 export default function App() {
   const [audio, setAudio] = useState<AudioState>({
     playlist: [],
@@ -255,9 +281,32 @@ export default function App() {
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
-  const convolverNodeRef = useRef<ConvolverNode | null>(null);
-  // Live chain nodes, rebuilt per playback. Single ref instead of one per node.
+  // The shared 2s reverb impulse is a plain AudioBuffer (the ConvolverNodes
+  // live inside the effect rack / offline render and own their own state).
+  const impulseBufferRef = useRef<AudioBuffer | null>(null);
+  // ONE persistent live effect rack for the lifetime of the AudioContext.
+  // Only the per-play BufferSource is created/destroyed; rebuilding the whole
+  // chain (with a ConvolverNode + WaveShapers) on every seek/restart used to
+  // orphan connected nodes and grew memory across rounds.
+  const rackRef = useRef<Chain | null>(null);
   const chainNodesRef = useRef<ChainNodes | null>(null);
+  // The single time base every playback/UI/export decision reads from.
+  const clockRef = useRef<PlaybackClock | null>(null);
+  // Freshest settings for callbacks that must not be recreated (rAF loop,
+  // end-of-track transitions, queued restarts).
+  const effectsRef = useRef<EffectSettings>({ ...DEFAULT_EFFECTS });
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  // Bumped on every play/seek/pause/stop/switch. Stale queued restarts and
+  // stale rAF loops check it so rapid drags cannot spawn overlapping sources.
+  const playTokenRef = useRef(0);
+  // Counters for the on-page diagnostics API (resource-leak probe).
+  const nodeStatsRef = useRef({ racksBuilt: 0, sourcesCreated: 0, sourcesDisposed: 0 });
+  // Active export cancellation handle.
+  const exportTokenRef = useRef<{ cancelled: boolean; cancel: () => void } | null>(null);
+  // Diagnostics for the probe: parameters and exact frame count of the last
+  // completed render, so export timing can be checked against the clock.
+  const lastExportRef = useRef<Record<string, unknown> | null>(null);
 
   // ?audio-debug=1 signal probe: side-branch analyser + sample timers.
   const analyserNodeRef = useRef<AnalyserNode | null>(null);
@@ -278,11 +327,7 @@ export default function App() {
   }, []);
 
   const animationFrameRef = useRef<number | null>(null);
-  const startTimeRef = useRef<number>(0);
-  const pauseTimeRef = useRef<number>(0); // buffer position (seconds)
-  const pauseTimelineRef = useRef<number>(0); // playback timeline (seconds)
-  const playbackRateRef = useRef<number>(1);
-  const lastPlaybackRateRef = useRef<number>(1);
+  const lastUiSyncRef = useRef(0);
   const audioStateRef = useRef<AudioState | null>(null);
   const playingRef = useRef(false);
   const currentTrackRef = useRef<AudioFile | null>(null);
@@ -290,17 +335,27 @@ export default function App() {
   const playAudioRef = useRef<() => void>(() => { });
   const stopAudioRef = useRef<() => void>(() => { });
 
-  // Playback position lives in refs, not state: it changes every frame and
-  // rendering the whole tree at 60Hz is unaffordable. Waveform reads it via
-  // getPosition() on its own rAF; React state is synced at 10Hz purely so the
-  // text readouts and aria-valuenow stay current.
+  // Cached mirrors of the clock snapshot for the rare call sites that read
+  // refs directly; the clock is authoritative and these are refreshed every
+  // animation frame / discrete seek/pause.
   const currentTimeRef = useRef(0);
   const bufferPositionRef = useRef(0);
-  const lastUiSyncRef = useRef(0);
-  const getPosition = useCallback(() => ({
-    position: bufferPositionRef.current,
-    time: currentTimeRef.current,
-  }), []);
+  // The dock time span: its mm:ss text is React state (10 Hz) for humans, but
+  // the data-* attributes are rewritten every frame from the clock so probes
+  // and assistive tooling can read sub-100ms position.
+  const dockTimeRef = useRef<HTMLSpanElement | null>(null);
+
+  // Waveform's rAF reads the canonical clock at full frame rate. The returned
+  // `position` is the source-buffer coordinate (waveform playhead) and `time`
+  // is the output/mix coordinate (keyboard seek + aria).
+  const getPosition = useCallback(() => {
+    const clock = clockRef.current;
+    if (clock) {
+      const snap = clock.snapshot();
+      return { position: snap.source, time: snap.output };
+    }
+    return { position: bufferPositionRef.current, time: currentTimeRef.current };
+  }, []);
 
   // Directory drops and stray text report as items with no type; treat any
   // typeInfo as a potential file and let validation decide.
@@ -480,7 +535,10 @@ export default function App() {
         setLoadingProgress({ fileName: cached.name, progress: 0 });
         const blob = new Blob([cached.data], { type: cached.type });
         const restoredFile = new File([blob], cached.name, { type: cached.type });
-        const arrayBuffer: ArrayBuffer = cached.data instanceof ArrayBuffer ? cached.data : await cached.data.arrayBuffer();
+        // CachedTrack.data is always the persisted ArrayBuffer (structured
+        // clone preserves it); copy before decode because decodeAudioData may
+        // detach the buffer.
+        const arrayBuffer: ArrayBuffer = cached.data.slice(0);
         setLoadingProgress({ fileName: cached.name, progress: 50 });
         const buffer = await audioContextRef.current.decodeAudioData(arrayBuffer.slice(0));
         setLoadingProgress({ fileName: cached.name, progress: 100 });
@@ -516,14 +574,14 @@ export default function App() {
   }, [openDB, readAllCached, isSessionRestoring]);
 
   const autoPlayFirst = useCallback(() => {
-    pauseTimeRef.current = 0;
-    pauseTimelineRef.current = 0;
-    startTimeRef.current = audioContextRef.current?.currentTime || 0;
+    const clock = clockRef.current;
+    clock?.setDuration(currentTrackRef.current?.buffer?.duration ?? 0);
+    clock?.reset(effectsRef.current.playbackRate);
     currentTimeRef.current = 0;
     bufferPositionRef.current = 0;
     lastUiSyncRef.current = 0;
     setAudio(prev => ({ ...prev, currentTrackIndex: 0, currentTime: 0 }));
-    setTimeout(() => {
+    window.setTimeout(() => {
       playAudioRef.current?.();
     }, 80);
   }, []);
@@ -550,36 +608,67 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [currentTrack?.isLoading, currentTrack?.id]);
 
-  // Initialize Audio Context
+  // Initialize Audio Context once. The effect rack (distortion → EQ →
+  // compressor → gain → dry/wet reverb → limiter → destination) is built here
+  // a SINGLE time and reused by every playback; playAudio only attaches a fresh
+  // BufferSource to the rack's stable input. Closing the context on unmount
+  // (and on StrictMode's dev remount) frees the whole graph.
   useEffect(() => {
-    audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    audioContextRef.current = ctx;
 
-    // Create reverb impulse response
-    const createReverb = () => {
-      const convolver = audioContextRef.current!.createConvolver();
-      const rate = audioContextRef.current!.sampleRate;
-      const length = rate * 2; // 2 second reverb
-      const impulse = audioContextRef.current!.createBuffer(2, length, rate);
+    // 2 second stereo reverb impulse for the live rack. Export synthesizes the
+    // same deterministic impulse inside its OfflineAudioContext so the file
+    // uses the identical room (and no buffer crosses AudioContexts).
+    const impulse = createReverbImpulse(ctx, 2);
+    impulseBufferRef.current = impulse;
 
-      for (let channel = 0; channel < 2; channel++) {
-        const impulseData = impulse.getChannelData(channel);
-        for (let i = 0; i < length; i++) {
-          impulseData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2);
-        }
-      }
+    const clock = new PlaybackClock();
+    clock.now = () => ctx.currentTime;
+    clockRef.current = clock;
 
-      convolver.buffer = impulse;
-      convolverNodeRef.current = convolver;
-    };
-
-    createReverb();
+    // Stable entry point: sources connect here and are the only per-play nodes.
+    const rackInput = ctx.createGain();
+    rackInput.gain.value = 1;
+    const chain = buildChain(
+      ctx,
+      rackInput,
+      ctx.destination,
+      effectsRef.current,
+      mutedRef.current ? 0 : volumeRef.current,
+      impulse
+    );
+    rackRef.current = chain;
+    chainNodesRef.current = chain.nodes;
+    nodeStatsRef.current.racksBuilt += 1;
 
     return () => {
-      if (audioContextRef.current) {
-        audioContextRef.current.close();
+      if (animationFrameRef.current != null) {
+        cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
       }
+      clearAudioProbe();
+      try {
+        if (sourceNodeRef.current) {
+          sourceNodeRef.current.onended = null;
+          sourceNodeRef.current.stop();
+          sourceNodeRef.current.disconnect();
+        }
+      } catch {
+        // Source already stopped.
+      }
+      sourceNodeRef.current = null;
+      rackRef.current = null;
+      chainNodesRef.current = null;
+      clockRef.current = null;
+      if (audioContextRef.current === ctx) {
+        audioContextRef.current = null;
+      }
+      ctx.close().catch(() => {
+        // Already closed.
+      });
     };
-  }, []);
+  }, [clearAudioProbe]);
 
   // Restore cached session (presets, history). Track audio stays in IndexedDB
   // until the user clicks Restore — see checkSessionCache above.
@@ -814,82 +903,115 @@ export default function App() {
     }
   };
 
-  // Update current time animation using freshest state refs to avoid stale closures
-  const updateTime = useCallback(() => {
+  // Tear down ONLY the per-play BufferSource. The persistent effect rack and
+  // its nodes stay alive (and connected) for the next playback, so repeated
+  // play/seek/switch cycles never accumulate audio nodes.
+  const disposeLiveSource = useCallback(() => {
+    const src = sourceNodeRef.current;
+    if (src) {
+      try {
+        src.onended = null; // prevent the natural-end callback during manual teardown
+        src.stop();
+      } catch {
+        // Already stopped.
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+      sourceNodeRef.current = null;
+      nodeStatsRef.current.sourcesDisposed += 1;
+    }
+  }, []);
+
+  // Single end-of-track transition shared by the rAF watchdog and the
+  // source.onended event. The token rejects stale transitions from a playback
+  // that a newer seek/switch already superseded.
+  const handleTrackEnd = useCallback((token: number) => {
+    if (playTokenRef.current !== token) return;
+
+    if (animationFrameRef.current != null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+    disposeLiveSource();
+    playingRef.current = false;
+
+    const clock = clockRef.current;
     const state = audioStateRef.current;
+    const mode = loopModeRef.current;
+    const rate = effectsRef.current.playbackRate;
+
+    if (mode === 'one') {
+      // Replay the same track from zero.
+      clock?.setDuration(currentTrackRef.current?.buffer?.duration ?? clock.duration);
+      clock?.reset(rate);
+      currentTimeRef.current = 0;
+      bufferPositionRef.current = 0;
+      setAudio(prev => ({ ...prev, currentTime: 0, isPlaying: false }));
+      window.setTimeout(() => {
+        if (playTokenRef.current === token) playAudioRef.current?.();
+      }, 100);
+      return;
+    }
+
+    if (mode === 'once') {
+      stopAudioRef.current?.();
+      return;
+    }
+
+    const nextIndex = (state?.currentTrackIndex ?? 0) + 1;
+    const nextTrack = state?.playlist[nextIndex];
+    if (nextTrack?.buffer) {
+      // Auto-advance to the next queued track.
+      clock?.setDuration(nextTrack.buffer.duration);
+      clock?.reset(rate);
+      currentTimeRef.current = 0;
+      bufferPositionRef.current = 0;
+      setAudio(prev => ({ ...prev, currentTrackIndex: nextIndex, currentTime: 0, isPlaying: false }));
+      window.setTimeout(() => {
+        if (playTokenRef.current === token) playAudioRef.current?.();
+      }, 100);
+    } else {
+      stopAudioRef.current?.();
+    }
+  }, [disposeLiveSource]);
+
+  // Per-frame position pump. The PlaybackClock is authoritative; this loop
+  // mirrors its snapshot into the refs the waveform reads and syncs React
+  // state at 10Hz for the text/aria readouts. It also watches for the end.
+  const updateTime = useCallback(() => {
+    const clock = clockRef.current;
     const track = currentTrackRef.current;
-    if (!state || !track || !audioContextRef.current || !playingRef.current) return;
+    if (!clock || !track || !audioContextRef.current || !playingRef.current) return;
 
     const ctxNow = audioContextRef.current.currentTime;
-    const elapsedCtx = ctxNow - startTimeRef.current;
+    const snap = clock.snapshot();
+    currentTimeRef.current = snap.output;
+    bufferPositionRef.current = snap.source;
 
-    // playback timeline (seconds regardless of rate)
-    const timelineNow = pauseTimelineRef.current + elapsedCtx;
-
-    // buffer position in seconds (accounts for playback rate)
-    const rate = playbackRateRef.current || 1;
-    const bufPos = pauseTimeRef.current + elapsedCtx * rate;
-
-    currentTimeRef.current = timelineNow;
-    bufferPositionRef.current = Math.min(bufPos, track.duration);
+    // Frame-rate machine-readable readout (visible mm:ss text stays 10 Hz React).
+    writeDockReadout(dockTimeRef.current, snap.output, snap.outputDuration);
 
     // Text/aria readouts do not need 60Hz. 10Hz is smooth to read and cuts
     // App re-renders (Topbar + Sidebar + tabs + drawers) by ~6x.
     if (ctxNow - lastUiSyncRef.current >= 0.1) {
       lastUiSyncRef.current = ctxNow;
-      setAudio(prev => (Math.abs(prev.currentTime - timelineNow) < 0.05 ? prev : { ...prev, currentTime: timelineNow }));
+      setAudio(prev =>
+        Math.abs(prev.currentTime - snap.output) < 0.05
+          ? prev
+          : { ...prev, currentTime: snap.output }
+      );
     }
 
-    if (bufPos >= track.duration - 1e-3) {
-      // Stop current source to prevent concurrent playback
-      if (sourceNodeRef.current) {
-        try {
-          sourceNodeRef.current.onended = null;
-          sourceNodeRef.current.stop();
-          sourceNodeRef.current.disconnect();
-        } catch (e) {
-          // Already stopped
-        }
-        sourceNodeRef.current = null;
-      }
-
-      const mode = loopModeRef.current;
-      if (mode === 'one') {
-        // Replay the same track.
-        pauseTimeRef.current = 0;
-        pauseTimelineRef.current = 0;
-        bufferPositionRef.current = 0;
-        setAudio(prev => ({ ...prev, currentTime: 0, isPlaying: false }));
-        setTimeout(() => playAudioRef.current?.(), 100);
-        return;
-      }
-      if (mode === 'once') {
-        stopAudioRef.current?.();
-        return;
-      }
-      const nextIndex = state.currentTrackIndex + 1;
-      const nextTrack = state.playlist[nextIndex];
-      if (nextTrack?.buffer) {
-        // Auto-play next track in playlist
-        pauseTimeRef.current = 0;
-        pauseTimelineRef.current = 0;
-        bufferPositionRef.current = 0;
-        setAudio(prev => ({ ...prev, currentTrackIndex: nextIndex, currentTime: 0, isPlaying: false }));
-        // Stop current source correctly before auto-play
-        if (sourceNodeRef.current) {
-          (sourceNodeRef.current as any).onended = null;
-          (sourceNodeRef.current as any).stop();
-          sourceNodeRef.current = null;
-        }
-        setTimeout(() => playAudioRef.current?.(), 100);
-      } else {
-        stopAudioRef.current?.();
-      }
+    if (clock.reachedEnd()) {
+      handleTrackEnd(playTokenRef.current);
       return;
     }
 
     animationFrameRef.current = requestAnimationFrame(updateTime);
-  }, []);
+  }, [handleTrackEnd]);
 
   const logPlayHistory = useCallback((track: AudioFile) => {
     setPlayHistory(prev => {
@@ -904,29 +1026,30 @@ export default function App() {
     });
   }, [selectedPreset]);
 
-  // Play audio with all effects
+  // Play audio with all effects. The effect rack is persistent; each call
+  // creates exactly one BufferSource attached to the rack's stable input and
+  // anchors the unified clock at the current canonical offset.
   const playAudio = useCallback(async () => {
     const track = currentTrackRef.current;
-    if (!track?.buffer || !audioContextRef.current) return;
+    const clock = clockRef.current;
+    if (!track?.buffer || !audioContextRef.current || !clock) return;
 
-    // Stop any existing audio source to prevent concurrent playback
+    // Every invocation owns a new token; stale async resumes / queued restarts
+    // from an older playback bail out.
+    const myToken = ++playTokenRef.current;
+
+    // Stop and discard only the previous per-play source (the rack stays).
     clearAudioProbe();
-    if (sourceNodeRef.current) {
-      try {
-        sourceNodeRef.current.onended = null; // Prevent race conditions
-        sourceNodeRef.current.stop();
-        sourceNodeRef.current.disconnect();
-      } catch (e) {
-        // Already stopped
-      }
-      sourceNodeRef.current = null;
+    disposeLiveSource();
+    if (animationFrameRef.current != null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
     }
 
     // Ensure context is ready. resume() can resolve while the browser still
     // refuses audio (site muted, sound blocked, strict autoplay policy), so
     // verify the state instead of pretending playback started. Chrome and
-    // Brave stay 'suspended' here while Firefox is more lenient, which is why
-    // the same build can play in one browser and stay silent in another.
+    // Brave stay 'suspended' here while Firefox is more lenient.
     if (audioContextRef.current.state !== 'running') {
       try {
         await audioContextRef.current.resume();
@@ -934,6 +1057,7 @@ export default function App() {
         console.warn('AudioContext.resume() rejected', resumeErr);
       }
     }
+    if (myToken !== playTokenRef.current) return; // a newer seek/switch took over
     if (audioContextRef.current.state !== 'running') {
       const blocked = audioContextRef.current;
       console.warn(
@@ -948,64 +1072,72 @@ export default function App() {
     }
     setAudioBlocked(false);
 
-    // One shared DSP definition for playback and export (see audioGraph.ts).
     const ctx = audioContextRef.current;
+    const settings = effectsRef.current;
+
+    // Defensive: the rack is normally created with the context in the mount
+    // effect; rebuild it if a StrictMode/remount edge left the ref empty.
+    let rack = rackRef.current;
+    if (!rack || rack.limiter.context !== ctx) {
+      const rackInput = ctx.createGain();
+      rack = buildChain(
+        ctx,
+        rackInput,
+        ctx.destination,
+        settings,
+        mutedRef.current ? 0 : volumeRef.current,
+        impulseBufferRef.current
+      );
+      rackRef.current = rack;
+      nodeStatsRef.current.racksBuilt += 1;
+    }
+    chainNodesRef.current = rack.nodes;
+    updateChain(rack.nodes, settings, mutedRef.current ? 0 : volumeRef.current);
+
     const source = ctx.createBufferSource();
     source.buffer = track.buffer;
-    source.playbackRate.value = effects.playbackRate;
-
-    const chain = buildChain(
-      ctx,
-      source,
-      ctx.destination,
-      effects,
-      muted ? 0 : volume,
-      convolverNodeRef.current!.buffer
-    );
-
-    chainNodesRef.current = chain.nodes;
+    source.playbackRate.value = settings.playbackRate;
+    source.connect(rack.input);
     sourceNodeRef.current = source;
+    nodeStatsRef.current.sourcesCreated += 1;
 
-    // Start playback. Clamp the offset into the buffer: Chrome/Brave throw
-    // InvalidStateError for out-of-range offsets where Firefox is lenient.
-    startTimeRef.current = ctx.currentTime;
-    lastPlaybackRateRef.current = effects.playbackRate;
-    playbackRateRef.current = effects.playbackRate;
+    // The canonical offset is the clock's current source position (frozen at
+    // pause, or the just-committed seek anchor). Clamp because Chrome/Brave
+    // throw InvalidStateError for out-of-range offsets where Firefox is lenient.
+    clock.setDuration(track.buffer.duration);
+    const wantedOffset = clock.sourcePosition();
     const safeOffset = Math.min(
-      Math.max(pauseTimeRef.current || 0, 0),
+      Math.max(wantedOffset || 0, 0),
       Math.max(track.buffer.duration - 0.05, 0)
     );
-    pauseTimeRef.current = safeOffset;
+    clock.start(safeOffset, settings.playbackRate);
     source.start(0, safeOffset);
 
-    // One-line graph snapshot: every knob that can zero the output. Debug-only;
-    // this used to log on every single play.
+    // One-line graph snapshot: every knob that can zero the output. Debug-only.
     if (DEBUG_AUDIO) {
-      const n = chain.nodes;
+      const n = rack.nodes;
       console.log(
         `[SlowedLab][play] state=${ctx.state} ctxRate=${ctx.sampleRate} ctxTime=${ctx.currentTime.toFixed(2)} ` +
         `offset=${safeOffset.toFixed(2)} bufDur=${track.buffer.duration.toFixed(2)} bufCh=${track.buffer.numberOfChannels} ` +
-        `rate=${effects.playbackRate} vol=${volume} dry=${n.dry.gain.value.toFixed(3)} wet=${n.wet.gain.value.toFixed(3)} ` +
+        `rate=${settings.playbackRate} vol=${volumeRef.current} dry=${n.dry.gain.value.toFixed(3)} wet=${n.wet.gain.value.toFixed(3)} ` +
         `bass=${n.bass.gain.value} treb=${n.treble.gain.value} compRatio=${n.compressor.ratio.value.toFixed(1)} ` +
-        `dist=${(effects.distortion / 100).toFixed(3)}`
+        `dist=${(settings.distortion / 100).toFixed(3)}`
       );
     }
 
     // Signal probe (?audio-debug=1): side-branch analyser fed from the master
-    // gain node. It analyses without altering the sound. RMS near 0 while the
-    // clock advances means the graph itself is silent; RMS above 0 with no
-    // audible output means the blockage is downstream of the page.
-    if (new URLSearchParams(window.location.search).get('audio-debug') === '1' && audioContextRef.current) {
+    // gain node. It analyses without altering the sound.
+    if (DEBUG_AUDIO && audioContextRef.current) {
       const analyser = audioContextRef.current.createAnalyser();
       analyser.fftSize = 2048;
-      gainNode.connect(analyser);
+      rack.nodes.gain.connect(analyser);
       analyserNodeRef.current = analyser;
       const samples = new Float32Array(analyser.fftSize);
       [500, 1500, 3000].forEach(delay => {
         const timer = window.setTimeout(() => {
-          const ctx = audioContextRef.current;
+          const probeCtx = audioContextRef.current;
           const tap = analyserNodeRef.current;
-          if (!ctx || !tap) return;
+          if (!probeCtx || !tap) return;
           tap.getFloatTimeDomainData(samples);
           const stride = 4;
           let sum = 0;
@@ -1017,7 +1149,7 @@ export default function App() {
           const rms = Math.sqrt(sum / Math.max(1, n));
           console.log(
             `[SlowedLab][probe] t=${(delay / 1000).toFixed(1)}s rms=${rms.toFixed(4)} ` +
-            `ctxTime=${ctx.currentTime.toFixed(2)} ctxState=${ctx.state}` +
+            `ctxTime=${probeCtx.currentTime.toFixed(2)} ctxState=${probeCtx.state}` +
             (rms > 0.0005 ? ' (signal flowing)' : ' (graph silent or stalled)')
           );
         }, delay);
@@ -1025,128 +1157,107 @@ export default function App() {
       });
     }
 
+    // Natural completion routes through the same idempotent transition as the
+    // frame watchdog; the token makes a stale source callback a no-op.
     source.onended = () => {
-      if (!playingRef.current) return;
-      playingRef.current = false;
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-      const mode = loopModeRef.current;
-      const state = audioStateRef.current;
-      if (mode === 'one' && state) {
-        pauseTimeRef.current = 0;
-        pauseTimelineRef.current = 0;
-        bufferPositionRef.current = 0;
-        setAudio(prev => ({ ...prev, currentTime: 0, isPlaying: false }));
-        setTimeout(() => playAudioRef.current?.(), 80);
-        return;
-      }
-      if (mode === 'once') {
-        setAudio(prev => ({ ...prev, isPlaying: false, currentTime: 0 }));
-        pauseTimeRef.current = 0;
-        pauseTimelineRef.current = 0;
-        bufferPositionRef.current = 0;
-        return;
-      }
-      const nextIndex = state ? state.currentTrackIndex + 1 : -1;
-      const nextTrack = state?.playlist[nextIndex];
-      if (nextTrack?.buffer) {
-        pauseTimeRef.current = 0;
-        pauseTimelineRef.current = 0;
-        bufferPositionRef.current = 0;
-        setAudio(prev => ({ ...prev, currentTrackIndex: nextIndex, currentTime: 0, isPlaying: false }));
-        setTimeout(() => playAudioRef.current?.(), 80);
-      } else {
-        setAudio(prev => ({ ...prev, isPlaying: false, currentTime: 0 }));
-        pauseTimeRef.current = 0;
-        pauseTimelineRef.current = 0;
-        bufferPositionRef.current = 0;
-      }
+      if (myToken !== playTokenRef.current) return;
+      handleTrackEnd(myToken);
     };
 
     setAudio(prev => ({ ...prev, isPlaying: true }));
     playingRef.current = true;
+    lastUiSyncRef.current = audioContextRef.current.currentTime;
     animationFrameRef.current = requestAnimationFrame(updateTime);
     logPlayHistory(track);
-  }, [volume, muted, effects, updateTime, logPlayHistory, clearAudioProbe]);
+  }, [updateTime, handleTrackEnd, logPlayHistory, clearAudioProbe, disposeLiveSource]);
 
   playAudioRef.current = playAudio;
 
-  // Update effects in real-time during playback. Rate changes need a time-base
-  // rebase to stay in sync; everything else is a parameter write on the live
-  // nodes (no rebuild, so no click and no dropped samples).
+  // Keep ref mirrors fresh for the stable callbacks (rAF loop, end handler,
+  // queued restarts) and push parameter changes into the persistent live rack.
+  // Rate changes additionally rebase the ONE clock at the true source position
+  // so the display, waveform and sound stay on the same time base.
   useEffect(() => {
-    if (audio.isPlaying && chainNodesRef.current) {
+    effectsRef.current = effects;
+    volumeRef.current = volume;
+    mutedRef.current = muted;
+
+    if (chainNodesRef.current) {
       updateChain(chainNodesRef.current, effects, muted ? 0 : volume);
     }
 
-    if (sourceNodeRef.current && audioContextRef.current) {
-      const newRate = effects.playbackRate;
-      if (newRate !== lastPlaybackRateRef.current) {
-        const ctxNow = audioContextRef.current.currentTime;
-        const elapsedCtx = ctxNow - startTimeRef.current;
-        pauseTimeRef.current =
-          pauseTimeRef.current + elapsedCtx * (lastPlaybackRateRef.current || 1);
-        startTimeRef.current = ctxNow;
-        lastPlaybackRateRef.current = newRate;
-        playbackRateRef.current = newRate;
+    const clock = clockRef.current;
+    if (clock && effects.playbackRate !== clock.rate) {
+      clock.setRate(effects.playbackRate);
+      // While paused there is no rAF pump; sync the text readout immediately so
+      // changing speed at a stopped position does not leave the clock and the
+      // React readout in different rate coordinates.
+      if (!playingRef.current) {
+        const out = clock.outputPosition();
+        const total = clock.outputDuration();
+        currentTimeRef.current = out;
+        bufferPositionRef.current = clock.sourcePosition();
+        writeDockReadout(dockTimeRef.current, out, total);
+        setAudio(prev =>
+          Math.abs(prev.currentTime - out) > 0.001
+            ? { ...prev, currentTime: out }
+            : prev
+        );
       }
-      sourceNodeRef.current.playbackRate.value = newRate;
+    }
+
+    if (sourceNodeRef.current) {
+      sourceNodeRef.current.playbackRate.value = effects.playbackRate;
     }
   }, [effects, volume, muted, audio.isPlaying]);
 
-  // Pause audio
+  // Pause audio: freeze the clock at the exact current source position and
+  // discard the per-play source. The rack stays alive.
   const pauseAudio = useCallback(() => {
     clearAudioProbe();
-    if (sourceNodeRef.current) {
-      sourceNodeRef.current.onended = null; // Avoid state reset on manual pause
-      sourceNodeRef.current.stop();
-      sourceNodeRef.current = null;
-    }
+    playTokenRef.current += 1; // invalidate any queued restart
+    disposeLiveSource();
 
-    if (animationFrameRef.current) {
+    if (animationFrameRef.current != null) {
       cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
     }
 
-    // Capture buffer and timeline positions precisely on pause
-    if (audioContextRef.current) {
-      const ctxNow = audioContextRef.current.currentTime;
-      const elapsedCtx = ctxNow - startTimeRef.current;
-      const rate = playbackRateRef.current || effects.playbackRate || 1;
-      const bufPos = pauseTimeRef.current + elapsedCtx * rate;
-      pauseTimeRef.current = bufPos;
-      bufferPositionRef.current = bufPos;
-      const timelineNow = pauseTimelineRef.current + elapsedCtx;
-      pauseTimelineRef.current = timelineNow;
-      currentTimeRef.current = timelineNow;
-    } else {
-      pauseTimelineRef.current = audio.currentTime;
-      currentTimeRef.current = audio.currentTime;
+    const clock = clockRef.current;
+    let out = currentTimeRef.current;
+    if (clock) {
+      clock.pause();
+      const snap = clock.snapshot();
+      currentTimeRef.current = snap.output;
+      bufferPositionRef.current = snap.source;
+      out = snap.output;
+      writeDockReadout(dockTimeRef.current, out, snap.outputDuration);
     }
     playingRef.current = false;
-    setAudio(prev => ({ ...prev, isPlaying: false }));
-  }, [audio.currentTime, effects.playbackRate, clearAudioProbe]);
+    setAudio(prev => ({ ...prev, isPlaying: false, currentTime: out }));
+  }, [clearAudioProbe, disposeLiveSource]);
 
-  // Stop audio
+  // Stop audio and return the transport to zero (used by 'Play once' end and
+  // by track removal / playlist clear).
   const stopAudio = useCallback(() => {
     clearAudioProbe();
-    if (sourceNodeRef.current) {
-      sourceNodeRef.current.onended = null;
-      sourceNodeRef.current.stop();
-      sourceNodeRef.current = null;
-    }
+    playTokenRef.current += 1;
+    disposeLiveSource();
 
-    if (animationFrameRef.current) {
+    if (animationFrameRef.current != null) {
       cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
     }
 
-    pauseTimeRef.current = 0;
-    pauseTimelineRef.current = 0;
-    bufferPositionRef.current = 0;
+    const rate = effectsRef.current.playbackRate;
+    clockRef.current?.reset(rate);
     currentTimeRef.current = 0;
+    bufferPositionRef.current = 0;
     playingRef.current = false;
+    const trackDuration = currentTrackRef.current?.duration || 0;
+    writeDockReadout(dockTimeRef.current, 0, trackDuration / rate);
     setAudio(prev => ({ ...prev, isPlaying: false, currentTime: 0 }));
-  }, [clearAudioProbe]);
+  }, [clearAudioProbe, disposeLiveSource]);
 
   stopAudioRef.current = stopAudio;
 
@@ -1269,25 +1380,23 @@ export default function App() {
   // Track management
   const playTrack = useCallback((index: number) => {
     if (index < 0 || index >= audio.playlist.length) return;
-
-    if (audio.isPlaying) {
-      stopAudio();
-    }
-
-    // STRICT RESET of all timekeeping refs to ensure clean state
-    pauseTimeRef.current = 0;
-    pauseTimelineRef.current = 0;
-    startTimeRef.current = audioContextRef.current?.currentTime || 0;
-    bufferPositionRef.current = 0;
-    currentTimeRef.current = 0;
-
-    setAudio(prev => ({ ...prev, currentTrackIndex: index, currentTime: 0 }));
-
     const track = audio.playlist[index];
+
+    // Full transport reset: stop the current source/loop, zero the single
+    // clock and invalidate restarts queued from the previous track.
+    stopAudio();
+    clockRef.current?.setDuration(track.buffer?.duration ?? 0);
+    clockRef.current?.reset(effectsRef.current.playbackRate);
+    currentTimeRef.current = 0;
+    bufferPositionRef.current = 0;
+
+    setAudio(prev => ({ ...prev, currentTrackIndex: index, currentTime: 0, isPlaying: false }));
+
     if (track.buffer) {
-      setTimeout(() => playAudioRef.current?.(), 100);
+      // Let the currentTrackRef sync effect commit before playAudio reads it.
+      window.setTimeout(() => playAudioRef.current?.(), 90);
     }
-  }, [audio.isPlaying, audio.playlist, stopAudio]);
+  }, [audio.playlist, stopAudio]);
 
   const playNextTrack = useCallback(() => {
     if (audio.currentTrackIndex < audio.playlist.length - 1) {
@@ -1304,13 +1413,12 @@ export default function App() {
   const removeTrack = (id: string) => {
     const removingCurrent = currentTrack?.id === id;
     if (removingCurrent) {
+      // stopAudio disposes the source, cancels the loop and resets the clock.
       stopAudio();
-      pauseTimeRef.current = 0;
-      pauseTimelineRef.current = 0;
-      bufferPositionRef.current = 0;
-      currentTimeRef.current = 0;
     }
-    deleteTrackFromDB(id);
+    // Persist the deletion (the transaction is awaited inside so a rapid
+    // remove + reload cannot leave an orphaned IndexedDB record).
+    void deleteTrackFromDB(id);
     setAudio(prev => {
       const removeIndex = prev.playlist.findIndex(t => t.id === id);
       if (removeIndex === -1) return prev;
@@ -1365,29 +1473,58 @@ export default function App() {
 
 
 
-  const seekTo = useCallback((newTime: number) => {
-    if (!currentTrack?.buffer) return;
-    const actualDuration = currentTrack.duration / effects.playbackRate;
-    const clamped = Math.max(0, Math.min(newTime, actualDuration));
+  // Drag-scrub preview from the waveform: move the clock's displayed
+  // coordinate with the pointer WITHOUT restarting the source on every move.
+  // The real source keeps playing; seekTo commits once on pointer release.
+  const seekPreview = useCallback((newTime: number) => {
+    const track = currentTrackRef.current;
+    const clock = clockRef.current;
+    if (!track?.buffer || !clock) return;
+    const rate = effectsRef.current.playbackRate;
+    const clamped = clamp(newTime, 0, track.duration / rate);
+    clock.beginScrub(clamped, rate);
+    currentTimeRef.current = clamped;
+    bufferPositionRef.current = clamped * rate;
+    writeDockReadout(dockTimeRef.current, clamped, track.duration / rate);
+    setAudio(prev =>
+      Math.abs(prev.currentTime - clamped) > 0.001
+        ? { ...prev, currentTime: clamped }
+        : prev
+    );
+  }, []);
 
-    if (audio.isPlaying) {
-      pauseAudio();
-      // Convert timeline seconds to buffer seconds for start offset
-      pauseTimeRef.current = clamped * (effects.playbackRate || 1);
-      pauseTimelineRef.current = clamped;
-      currentTimeRef.current = clamped;
-      bufferPositionRef.current = pauseTimeRef.current;
-      setAudio(prev => ({ ...prev, currentTime: clamped }));
-      setTimeout(() => playAudio(), 50);
-    } else {
-      pauseTimeRef.current = clamped * (effects.playbackRate || 1);
-      pauseTimelineRef.current = clamped;
-      currentTimeRef.current = clamped;
-      bufferPositionRef.current = pauseTimeRef.current;
-      setAudio(prev => ({ ...prev, currentTime: clamped }));
-      bufferPositionRef.current = Math.min(pauseTimeRef.current, currentTrack.duration);
+  // Commit a seek to an OUTPUT coordinate (seconds in the current-rate mix).
+  // The clock converts it to the exact source offset; while playing the single
+  // source is restarted once at that offset — never once per pointer move.
+  const seekTo = useCallback((newTime: number) => {
+    const track = currentTrackRef.current;
+    const clock = clockRef.current;
+    if (!track?.buffer || !clock) return;
+    const rate = effectsRef.current.playbackRate;
+    const clamped = clamp(newTime, 0, track.duration / rate);
+    const wasPlaying = playingRef.current;
+
+    // Supersede any in-flight restart/frame loop and drop the old source.
+    playTokenRef.current += 1;
+    disposeLiveSource();
+    if (animationFrameRef.current != null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
     }
-  }, [audio.isPlaying, currentTrack, pauseAudio, playAudio, effects.playbackRate]);
+
+    // Exact conversion into the source coordinate; clears any scrub preview.
+    const sourceOffset = clock.seekOutput(clamped, rate);
+    currentTimeRef.current = clamped;
+    bufferPositionRef.current = sourceOffset;
+    writeDockReadout(dockTimeRef.current, clamped, track.duration / rate);
+    setAudio(prev => ({ ...prev, currentTime: clamped }));
+
+    if (wasPlaying) {
+      // playAudio re-anchors the clock at the frozen seek offset and starts
+      // the new source immediately (no 50ms blackout, no queued races).
+      playAudioRef.current?.();
+    }
+  }, [disposeLiveSource]);
 
 
 
@@ -1450,7 +1587,14 @@ export default function App() {
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const audioBufferToWav = (buffer: AudioBuffer) => {
+  // Chunked 16-bit PCM WAV encoder. The sample loop used to run synchronously
+  // on the main thread (a several-minute render blocked the UI for hundreds of
+  // ms); it now yields between chunks and reports encoding progress.
+  const audioBufferToWavAsync = async (
+    buffer: AudioBuffer,
+    onProgress: (pct: number) => void,
+    isCancelled: () => boolean
+  ): Promise<Blob> => {
     const numOfChannels = buffer.numberOfChannels;
     const dataSize = buffer.length * numOfChannels * 2;
     const length = dataSize + 44;
@@ -1482,86 +1626,195 @@ export default function App() {
     writeString('data');
     view.setUint32(offset, dataSize, true); offset += 4;
 
-    const channels = [] as Float32Array[];
+    const channels: Float32Array[] = [];
     for (let i = 0; i < numOfChannels; i++) {
       channels.push(buffer.getChannelData(i));
     }
 
+    const CHUNK_FRAMES = 262144; // ~6 s of stereo at 44.1 kHz per yield
     let idx = 0;
     while (idx < buffer.length) {
-      for (let i = 0; i < numOfChannels; i++) {
-        let sample = channels[i][idx];
-        sample = Math.max(-1, Math.min(1, sample));
-        view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
-        offset += 2;
+      if (isCancelled()) throw new ExportCancelledError();
+      const end = Math.min(buffer.length, idx + CHUNK_FRAMES);
+      for (; idx < end; idx++) {
+        for (let i = 0; i < numOfChannels; i++) {
+          let sample = channels[i][idx];
+          sample = Math.max(-1, Math.min(1, sample));
+          view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+          offset += 2;
+        }
       }
-      idx++;
+      // Encoding occupies progress 40..99; rendering reported 0..40.
+      onProgress(40 + Math.round((idx / buffer.length) * 59));
+      await yieldToMain();
     }
 
     return new Blob([arrayBuffer], { type: 'audio/wav' });
   };
 
+  const cancelExport = useCallback(() => {
+    exportTokenRef.current?.cancel();
+  }, []);
+
+  // Render the CURRENT track with the CURRENT settings through the same chain
+  // definition as live playback, then download a 16-bit WAV. The render length
+  // is exactly the clock's output duration (D / rate, ±1 sample) so the file
+  // matches what the transport reports; a short end fade prevents clicks.
+  // The whole pipeline is off the main thread (OfflineAudioContext) or chunked
+  // with yields (WAV encoding), so dragging and switching stay responsive.
+  // Switching tracks mid-export does not affect this render: it captured the
+  // track/settings at click time.
   const exportSelection = async () => {
-    if (!currentTrack?.buffer) return;
+    const track = currentTrackRef.current ?? currentTrack;
+    if (!track?.buffer) return;
+    if (exportTokenRef.current) return; // one render at a time
+
+    const settings = effectsRef.current;
     setIsExporting(true);
     setExportProgress(0);
+    const token = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      },
+    };
+    exportTokenRef.current = token;
+    // Held for deterministic graph teardown after render/encode so repeated
+    // exports never retain offline nodes or native audio buffers.
+    let offlineCtx: OfflineAudioContext | null = null;
+    let exportChain: Chain | null = null;
+    let exportFade: GainNode | null = null;
+
     try {
-      const input = currentTrack.buffer;
+      const input = track.buffer;
       const sampleRate = input.sampleRate;
-      // Monitoring volume is deliberately NOT applied: the file should match
-      // the mix, not your speaker level.
-      const tail = effects.reverbAmount > 0 ? 2 : 0.1;
-      const renderedDuration = input.duration / effects.playbackRate + tail;
-      const totalSamples = Math.ceil(renderedDuration * sampleRate);
+      const rate = settings.playbackRate;
+      const totalSamples = exportFrameCount(input.duration, rate, sampleRate);
+      lastExportRef.current = {
+        trackId: track.id,
+        trackName: track.file.name,
+        sourceDuration: input.duration,
+        rate,
+        sampleRate,
+        totalSamples,
+        renderedDurationSec: totalSamples / sampleRate,
+        reverbAmount: settings.reverbAmount,
+        at: Date.now(),
+      };
+
       const offline = new OfflineAudioContext(
         input.numberOfChannels,
         totalSamples,
         sampleRate
       );
+      offlineCtx = offline;
 
       const source = offline.createBufferSource();
       source.buffer = input;
-      source.playbackRate.value = effects.playbackRate;
+      source.playbackRate.value = rate;
 
-      buildChain(
+      // Exact-length master with a tiny fade-out so the final samples (and any
+      // reverb tail edge) do not click; the duration itself stays D/rate.
+      const fadeMaster = offline.createGain();
+      exportFade = fadeMaster;
+      const bodySeconds = totalSamples / sampleRate;
+      const fadeStart = Math.max(0, bodySeconds - EXPORT_FADE_SECONDS);
+      fadeMaster.gain.setValueAtTime(1, fadeStart);
+      fadeMaster.gain.linearRampToValueAtTime(0.0001, bodySeconds);
+      fadeMaster.connect(offline.destination);
+
+      // Monitoring volume is deliberately NOT applied: the file matches the
+      // mix, not the speaker level. The impulse is the same deterministic
+      // room as the live rack.
+      exportChain = buildChain(
         offline,
         source,
-        offline.destination,
-        effects,
+        fadeMaster,
+        settings,
         1,
-        convolverNodeRef.current?.buffer || null
+        createReverbImpulse(offline, 2)
       );
       source.start();
 
-      // Chunked progress: suspend roughly twice a second of rendered audio,
-      // report, and resume. Times must ascend and stay inside the duration.
+      // Render progress checkpoints (~2 per rendered second). All suspends are
+      // scheduled up front (the OfflineContext starts with startRendering);
+      // each checkpoint's main-thread callback updates progress and resumes,
+      // yielding to pointer/click handling between chunks.
       const step = Math.max(1, Math.floor(sampleRate / 2));
       for (let s = step; s < totalSamples; s += step) {
         const at = s / sampleRate;
         offline.suspend(at).then(() => {
-          setExportProgress(Math.min(99, Math.round((s / totalSamples) * 100)));
-          offline.resume();
+          if (!token.cancelled) {
+            setExportProgress(Math.min(39, Math.round((s / totalSamples) * 40)));
+          }
+          // Always resume so startRendering settles; a cancellation discards
+          // the result below instead of hanging the export state.
+          offline.resume().catch(() => {
+            // Context may already be finished/closed.
+          });
+        }).catch(() => {
+          // Suspend scheduling is best-effort; rendering still completes.
         });
       }
 
       const rendered = await offline.startRendering();
-      setExportProgress(100);
-      const blob = audioBufferToWav(rendered);
+      if (token.cancelled) throw new ExportCancelledError();
+      setExportProgress(40);
+
+      const blob = await audioBufferToWavAsync(
+        rendered,
+        p => setExportProgress(p),
+        () => token.cancelled
+      );
+      if (token.cancelled) throw new ExportCancelledError();
+
       const url = URL.createObjectURL(blob);
-      const fileName = `${currentTrack.file.name.replace(/\.[^/.]+$/, '')}-slowedlab.wav`;
+      const fileName = `${track.file.name.replace(/\.[^/.]+$/, '')}-slowedlab.wav`;
       const link = document.createElement('a');
       link.href = url;
       link.download = fileName;
+      link.style.display = 'none';
+      document.body.appendChild(link);
       link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setExportProgress(100);
       setSuccessNotice(`Downloaded ${fileName}`);
-      setTimeout(() => setSuccessNotice(null), 5000);
+      window.setTimeout(() => setSuccessNotice(null), 5000);
     } catch (err) {
-      console.error('Export failed', err);
-      setAudio(prev => ({ ...prev, error: 'Could not render this mix. Try a shorter file or close other tabs.' }));
+      if (err instanceof ExportCancelledError || (err as Error)?.name === 'ExportCancelled') {
+        setSuccessNotice('Export cancelled.');
+        window.setTimeout(() => setSuccessNotice(null), 3000);
+      } else {
+        console.error('Export failed', err);
+        setAudio(prev => ({
+          ...prev,
+          error: 'Could not render this mix. Try a shorter file or close other tabs.',
+        }));
+      }
     } finally {
+      exportTokenRef.current = null;
       setIsExporting(false);
       setExportProgress(null);
+      // Deterministic release of the offline graph. The rendered samples are
+      // already encoded into the downloaded WAV at this point, so disconnecting
+      // every node (and closing the context where supported) cannot change the
+      // artifact and prevents native-node/buffer accumulation across exports.
+      try {
+        exportChain?.input.disconnect();
+        for (const node of Object.values(exportChain?.nodes ?? {})) {
+          try { node.disconnect(); } catch { /* already disconnected */ }
+        }
+        try { exportFade?.disconnect(); } catch { /* noop */ }
+      } catch {
+        // Teardown is best-effort; GC reclaims the graph otherwise.
+      }
+      const maybeClose = offlineCtx as unknown as { close?: () => Promise<void> } | null;
+      if (maybeClose && typeof maybeClose.close === 'function') {
+        await maybeClose.close().catch(() => {
+          // Offline contexts may already be settled; ignore.
+        });
+      }
     }
   };
 
@@ -1570,6 +1823,51 @@ export default function App() {
   const prevTrack = audio.currentTrackIndex > 0 ? audio.playlist[audio.currentTrackIndex - 1] : null;
   const nextTrack = audio.currentTrackIndex < audio.playlist.length - 1 ? audio.playlist[audio.currentTrackIndex + 1] : null;
   const shortName = (name: string) => name.replace(/\.[^/.]+$/, '').slice(0, 32);
+
+  // Terminal-probe / diagnostics surface. Every method drives the SAME handlers
+  // as the visible UI and the SAME PlaybackClock; nothing here maintains a
+  // second time base. `getClock()` returns high-resolution canonical positions
+  // for the multi-round drift probes.
+  useEffect(() => {
+    const api = {
+      version: 2,
+      getClock: () => clockRef.current?.snapshot() ?? null,
+      getPosition: () => getPosition(),
+      getAudioContext: () => audioContextRef.current,
+      getSourceNode: () => sourceNodeRef.current,
+      getRackNodes: () => chainNodesRef.current,
+      getNodeStats: () => ({ ...nodeStatsRef.current, hasSource: !!sourceNodeRef.current }),
+      getUi: () => ({
+        currentTime: audioStateRef.current?.currentTime ?? 0,
+        isPlaying: playingRef.current,
+        trackIndex: audioStateRef.current?.currentTrackIndex ?? 0,
+        playlistSize: audioStateRef.current?.playlist.length ?? 0,
+        effects: effectsRef.current,
+        exporting: exportTokenRef.current !== null,
+      }),
+      getTracks: () =>
+        (audioStateRef.current?.playlist ?? []).map(t => ({
+          id: t.id,
+          name: t.file.name,
+          duration: t.duration,
+          hasBuffer: !!t.buffer,
+          isLoading: t.isLoading,
+        })),
+      seek: (t: number) => seekTo(t),
+      previewSeek: (t: number) => seekPreview(t),
+      setRate: (r: number) => setEffects(prev => ({ ...prev, playbackRate: clamp(r, 0.5, 1.5) })),
+      play: () => { if (!playingRef.current) void togglePlayback(); },
+      pause: () => { if (playingRef.current) pauseAudio(); },
+      cancelExport: () => cancelExport(),
+      getLastExport: () => lastExportRef.current,
+    };
+    (window as unknown as { __SLOWEDLAB__?: typeof api }).__SLOWEDLAB__ = api;
+    return () => {
+      if ((window as unknown as { __SLOWEDLAB__?: unknown }).__SLOWEDLAB__ === api) {
+        delete (window as unknown as { __SLOWEDLAB__?: typeof api }).__SLOWEDLAB__;
+      }
+    };
+  }, [getPosition, seekTo, seekPreview, togglePlayback, pauseAudio, cancelExport]);
 
   return (
     <div className="app">
@@ -1620,13 +1918,14 @@ export default function App() {
                 playbackRate={effects.playbackRate}
                 getPosition={getPosition}
                 onSeek={seekTo}
+                onSeekPreview={seekPreview}
                 height={220}
                 describedById="waveform-seek-hint"
                 loading={currentTrack.isLoading}
               />
               <div className="time-ruler" aria-hidden="true">
-                <span>{formatTime(audio.currentTime)}</span>
-                <span>{formatTime((currentTrack.duration || 0) / effects.playbackRate)}</span>
+                <span data-time-current={audio.currentTime.toFixed(3)}>{formatTime(audio.currentTime)}</span>
+                <span data-time-total={((currentTrack.duration || 0) / effects.playbackRate).toFixed(3)}>{formatTime((currentTrack.duration || 0) / effects.playbackRate)}</span>
               </div>
             </div>
 
@@ -1845,7 +2144,10 @@ export default function App() {
               <span className="nav-preview" role="status">{nextTrack ? `${shortName(nextTrack.file.name)} ▶` : 'No next track'}</span>
             )}
           </div>
-          <span className="dock-time">{formatTime(audio.currentTime)} / {formatTime((currentTrack?.duration || 0) / effects.playbackRate)}</span>
+          <span
+            ref={dockTimeRef}
+            className="dock-time"
+          >{formatTime(audio.currentTime)} / {formatTime((currentTrack?.duration || 0) / effects.playbackRate)}</span>
         </div>
         <div className="dock-tools">
           <button
@@ -2026,8 +2328,19 @@ export default function App() {
 
         {exportProgress != null && (
           <div className="progress-toast" role="status">
-            <div><strong>Rendering mix</strong><span>{exportProgress}%</span></div>
+            <div>
+              <strong>Rendering mix</strong>
+              <span>{exportProgress}%</span>
+            </div>
             <progress max="100" value={exportProgress}>{exportProgress}%</progress>
+            <button
+              type="button"
+              className="text-button danger export-cancel"
+              onClick={cancelExport}
+              aria-label="Cancel export"
+            >
+              Cancel
+            </button>
           </div>
         )}
 

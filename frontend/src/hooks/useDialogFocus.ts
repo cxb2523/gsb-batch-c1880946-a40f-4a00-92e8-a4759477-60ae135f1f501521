@@ -15,11 +15,11 @@ const FOCUSABLE = [
  * out of the panel into the page behind it, Escape does nothing, and focus is
  * never returned to the control that opened it.
  */
-export function useDialogFocus(
+export function useDialogFocus<T extends HTMLElement = HTMLElement>(
   active: boolean,
   onClose: () => void
-): React.RefObject<HTMLElement> {
-  const ref = useRef<HTMLElement>(null);
+): React.RefObject<T> {
+  const ref = useRef<T>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
 
   const handleKeyDown = useCallback(
