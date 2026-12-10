@@ -164,11 +164,23 @@ export function transcode(
           '-map',
           '0:a:0?',
           '-vf',
-          'scale=-2:trunc(min(720\\,ih)/2)*2',
+          // Name BT.709 TV range on both decode and encode so generated proxies carry explicit
+          // colour metadata and match the graded proxy/master chain instead of relying on
+          // swscale's resolution-based matrix default.
+          // https://ffmpeg.org/ffmpeg-filters.html#scale-1 (2026-12-10)
+          'scale=-2:trunc(min(720\\,ih)/2)*2:in_color_matrix=bt709:in_range=tv,scale=out_color_matrix=bt709:out_range=tv',
           '-c:v',
           'libx264',
           '-pix_fmt',
           'yuv420p',
+          '-colorspace',
+          'bt709',
+          '-color_primaries',
+          'bt709',
+          '-color_trc',
+          'bt709',
+          '-color_range',
+          'tv',
           '-preset',
           'veryfast',
           '-crf',

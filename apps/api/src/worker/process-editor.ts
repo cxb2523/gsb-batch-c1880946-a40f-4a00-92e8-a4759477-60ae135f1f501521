@@ -15,7 +15,7 @@ import { editorJobParams, editorRenderKey } from '../shared/editor-render.js';
 import { readCube } from './cube-lut.js';
 import { compileEditorRender } from './editor-compiler.js';
 import { type ToolConfig, execute, graphFileOption, probe } from './media-tools.js';
-import { succeedEditorRender, touch } from './queue.js';
+import { InvalidAsset, succeedEditorRender, touch } from './queue.js';
 import { uploadHls } from './review-media.js';
 
 export async function processEditor(
@@ -52,9 +52,17 @@ export async function processEditor(
     const lutDomains = new Map<string, LutDomain>();
     for (const lut of params.luts ?? []) {
       const path = join(folder, lut.id + '.cube');
-      const { body } = await store.download(lut.storageKey);
-      if (!(body instanceof Readable)) throw new Error('STORAGE_STREAM_INVALID');
-      await pipeline(body, createWriteStream(path));
+      try {
+        const { body } = await store.download(lut.storageKey);
+        if (!(body instanceof Readable)) throw new Error('STORAGE_STREAM_INVALID');
+        await pipeline(body, createWriteStream(path));
+      } catch (error) {
+        // Corrupt/oversize cubes already surface as InvalidAsset from readCube; a missing or
+        // unreadable stored LUT must also fail the render terminally with an explicit message
+        // instead of burning retries or leaving a half-rendered job.
+        if (error instanceof InvalidAsset) throw error;
+        throw new InvalidAsset('LUT 文件缺失或无法从对象存储读取：' + lut.id);
+      }
       const { source, domain } = await readCube(path);
       await writeFile(path, source, 'utf8');
       lutDomains.set(lut.id, domain);

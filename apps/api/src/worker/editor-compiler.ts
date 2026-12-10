@@ -44,6 +44,36 @@ const masterVideoCodecs = {
 } as const;
 const masterLayouts = { 1: 'mono', 2: 'stereo', 6: '5.1' } as const;
 
+/**
+ * Canonical decode interpretation for every video clip. Untagged proxies and phone footage make
+ * swscale/browsers infer the matrix from resolution (BT.601 below HD, BT.709 at/above HD), which
+ * moves LUT colours between the proxy render and the original/master render. Naming BT.709 TV
+ * range explicitly keeps the whole grading chain on one colour space.
+ * https://ffmpeg.org/ffmpeg-filters.html#scale-1 (2026-12-10)
+ */
+const videoDecodeColor = 'scale=in_color_matrix=bt709:in_range=tv';
+const bt709StreamTags: string[] = [
+  '-colorspace',
+  'bt709',
+  '-color_primaries',
+  'bt709',
+  '-color_trc',
+  'bt709',
+  '-color_range',
+  'tv',
+];
+
+/**
+ * Encode-side finish for the graded proxy, reference preview and editor export. It mirrors the
+ * BT.709 tail of {@link masterFormat} so transcoded proxies and masters carry identical matrix,
+ * range and VUI tags and the same LUT pixels survive the final conversion. Odd canvases cannot
+ * run the `colorspace` filter; the scale pass still normalises matrix/range for them.
+ */
+function bt709EncodeFinish(pixelFormat: string, oddSize: boolean) {
+  if (oddSize) return `scale=out_color_matrix=bt709:out_range=tv,format=${pixelFormat}`;
+  return `scale=out_color_matrix=bt709:out_range=tv,format=${pixelFormat},colorspace=iall=bt709:irange=tv:all=bt709:range=tv:format=${pixelFormat},setsar=1`;
+}
+
 /** FFmpeg colorspace and loudnorm, https://ffmpeg.org/ffmpeg-filters.html (2026-12-04). */
 function masterFormat(encoding: z.infer<typeof masterEncodingSchema>) {
   const {
@@ -241,6 +271,9 @@ export function compileEditorRender(
                 `setpts=(PTS-STARTPTS)/${clip.speed}`,
               ]),
           frameRate,
+          // Images are already RGB; video inputs must name their decode matrix/range before the
+          // first YUV→RGB conversion so clip/global grades see the same values as the master chain.
+          ...(input.type === 'IMAGE' ? ['format=rgb24'] : [videoDecodeColor]),
           'format=rgba',
           ...(crop
             ? [
@@ -297,10 +330,11 @@ export function compileEditorRender(
   const ass = subtitlesFile(timeline);
   if (ass) picture = filter(picture, 'ass=captions.ass');
   const master = settings.master && masterFormat(settings.master.encoding);
-  const pixelFormat = width % 2 || height % 2 ? 'yuv444p' : 'yuv420p';
+  const oddSize = width % 2 === 1 || height % 2 === 1;
+  const pixelFormat = oddSize ? 'yuv444p' : 'yuv420p';
   picture = filter(
     picture,
-    `trim=start=${seconds(startMs)}:duration=${seconds(durationMs)},setpts=PTS-STARTPTS,${master?.video ?? `format=${pixelFormat}`}`,
+    `trim=start=${seconds(startMs)}:duration=${seconds(durationMs)},setpts=PTS-STARTPTS,${master?.video ?? bt709EncodeFinish(pixelFormat, oddSize)}`,
   );
   const silence = filter('', `anullsrc=r=48000:cl=stereo:d=${seconds(timeline.durationMs)}`);
   const mixed = audios.length
@@ -341,6 +375,7 @@ export function compileEditorRender(
         '21',
         '-pix_fmt',
         pixelFormat,
+        ...(oddSize ? [] : bt709StreamTags),
         ...(settings.hls ? ['-force_key_frames', 'expr:gte(t,n_forced*6)'] : []),
         '-c:a',
         'aac',
